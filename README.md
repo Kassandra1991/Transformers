@@ -1,13 +1,15 @@
 # Tokenisation
 
-This project is a tiny word tokenizer written in Python. It does not train a model, and it does not use an outside tokenizer library.
+This project has two tiny tokenizers written in Python: a word tokenizer and a BPE tokenizer. Neither one trains a language model, and neither one uses an outside tokenizer library.
 
 ## Current design decisions
 
 - Words are the simplest split. The tokenizer cuts text on whitespace, so each word is one token.
 - The vocabulary is built from the training text. Only words that appear in that text get ids.
 - A larger text lowers unseen words. More training text means more known words, so fewer later words become unknown.
-- An unseen word is still `<UNK>`. A bigger vocabulary does not create an id for a word that never appeared.
+- An unseen word is still `<UNK>` in the word tokenizer. A bigger vocabulary does not create an id for a word that never appeared.
+- BPE starts from characters and learns frequent pairs. The training run uses a small fixed number of merges, 12, so the demo stays readable.
+- An unseen word in BPE is split into known pieces. It does not become one `<UNK>` token when its characters were seen in training.
 
 ## Step 1: words from one sentence
 
@@ -73,3 +75,47 @@ python3 -m unittest tests/test_word_tokenizer.py
 ```
 
 The tests check encode, decode, an unknown word, a word from the history file, and a made-up word.
+
+## Step 3: BPE learns frequent pairs
+
+BPE, or byte pair encoding, starts from characters. It counts every adjacent pair, such as `a` next to `n`. It then merges the most frequent pair into one new token. After that merge it counts pairs again and repeats. This lesson stops after 12 merges, a small fixed number chosen so each step still fits on the screen.
+
+The BPE demo trains on `data/england_history.txt` and prints every merge: the pair, the new token, and the count.
+
+### Why an unseen word can be split
+
+The word tokenizer stores whole words. If `kingdom` never appeared, that tokenizer can only write `<UNK>`.
+
+BPE stores characters and the merged pieces. The word `kingdom` is not in the history text, but the letters `k`, `i`, `n`, `g`, `d`, `o`, and `m` are. BPE can therefore split `kingdom` into known pieces and later join those pieces back into `kingdom`.
+
+A character that never appeared in training is still unknown. The useful change is that a new word made of known characters no longer has to disappear.
+
+Decode joins the pieces in order. Because spaces are characters too, the joined pieces restore the original text.
+
+## How to run the BPE demo
+
+From the repository root:
+
+```bash
+python3 src/bpe_tokenizer.py
+```
+
+The word tokenizer demo is unchanged:
+
+```bash
+python3 src/word_tokenizer.py
+```
+
+## How to run the BPE tests
+
+From the repository root:
+
+```bash
+python3 -m unittest tests/test_bpe_tokenizer.py
+```
+
+The BPE tests check a merge, encode, decode, and an unseen word split into pieces. The earlier word tokenizer tests still run with:
+
+```bash
+python3 -m unittest tests/test_word_tokenizer.py
+```

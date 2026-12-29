@@ -1,6 +1,6 @@
 # Tokenisation
 
-This project has two tiny tokenizers written in Python: a word tokenizer and a BPE tokenizer. Neither one trains a language model, and neither one uses an outside tokenizer library.
+This project has tiny tokenizers written in Python: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them trains a language model, and none of them uses an outside tokenizer library.
 
 ## Current design decisions
 
@@ -10,6 +10,7 @@ This project has two tiny tokenizers written in Python: a word tokenizer and a B
 - An unseen word is still `<UNK>` in the word tokenizer. A bigger vocabulary does not create an id for a word that never appeared.
 - BPE starts from characters and learns frequent pairs. The training run uses a small fixed number of merges, 12, so the demo stays readable.
 - An unseen word in BPE is split into known pieces. It does not become one `<UNK>` token when its characters were seen in training.
+- Bytes cover every text, while characters from the training text do not. Byte-level BPE starts from the 256 bytes, so an unseen character becomes bytes and can be decoded back. Character-level BPE turns that same unseen character into `<UNK>`.
 
 ## Step 1: words from one sentence
 
@@ -119,3 +120,31 @@ The BPE tests check a merge, encode, decode, and an unseen word split into piece
 ```bash
 python3 -m unittest tests/test_word_tokenizer.py
 ```
+
+## Step 4: an unseen character, then bytes
+
+Character-level BPE can split an unseen word only when every character of that word appeared in training. The sentence `Harold became king €` contains a euro sign. `england_history.txt` has no `€`, so character BPE replaces that character with `<UNK>` and decode cannot restore the sentence.
+
+Byte-level BPE starts from a different base vocabulary: the 256 possible bytes. Training still learns a few merges, here 8, on the same history text. The euro sign is then just three UTF-8 bytes, `226`, `130`, and `172`. Those bytes already have ids, so the sentence encodes and decodes back.
+
+This is the design choice for this step: bytes cover every text, while characters from the training text do not.
+
+## How to run the unseen-character demo
+
+From the repository root:
+
+```bash
+python3 src/byte_bpe_tokenizer.py
+```
+
+The demo prints the character-level failure and the byte-level encode and decode of the same sentence.
+
+## How to run the unseen-character tests
+
+From the repository root:
+
+```bash
+python3 -m unittest tests/test_byte_bpe_tokenizer.py
+```
+
+The tests check that character BPE turns `€` into `<UNK>`, and that byte BPE encodes `€` as bytes and restores the sentence.

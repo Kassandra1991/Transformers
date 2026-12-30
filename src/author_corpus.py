@@ -42,7 +42,22 @@ BOOKS = [
     ("dickens", "calibration", 1023, "Bleak House", "London. Michaelmas term"),
     ("austen", "calibration", 121, "Northanger Abbey", "No one who had ever seen"),
     ("doyle", "calibration", 2097, "The Sign of the Four", "Sherlock Holmes took his bottle"),
+    # Step 11: extra training books for a more varied mix.
+    ("dickens", "extra", 580, "The Pickwick Papers", "The first ray of light"),
+    ("dickens", "extra", 821, "Dombey and Son", "Dombey sat in the corner"),
+    ("dickens", "extra", 963, "Little Dorrit", "Thirty years ago, Marseilles"),
+    ("dickens", "extra", 883, "Our Mutual Friend", "In these times of ours"),
+    ("austen", "extra", 946, "Lady Susan", "MY DEAR BROTHER"),
+    ("austen", "extra", 1212, "Love and Freindship", "How often, in answer"),
+    ("doyle", "extra", 13152, "The Firm of Girdlestone", "The approach to the offices"),
+    ("doyle", "extra", 5148, "Rodney Stone", "ON this, the first of January"),
+    ("doyle", "extra", 12555, "The Tragedy of the Korosko", "The public may possibly wonder"),
+    ("doyle", "extra", 5260, "A Duet, with an Occasional Chorus", "THESE are the beginnings"),
 ]
+
+# Only the opening part of each extra book is needed, so only that is stored.
+EXTRA_BOOKS = {number for _, split, number, _, _ in BOOKS if split == "extra"}
+EXTRA_CHARS = 250_000
 
 # Text after these markers is an editor's footnote or a printer's note.
 END_MARKERS = {786: "FOOTNOTES", 1342: "CHISWICK PRESS", 121: "A NOTE ON THE TEXT"}
@@ -57,7 +72,7 @@ def book_path(author, split, title):
 
 
 def load_books(split):
-    """Return {author: [(title, text), ...]} for 'train', 'test', or 'calibration'."""
+    """Return {author: [(title, text), ...]} for one split."""
     books = {author: [] for author in AUTHORS}
     for author, book_split, _, title, _ in BOOKS:
         if book_split == split:
@@ -123,6 +138,9 @@ def clean_book(raw, number, first_words):
         # A footnote and the marker that points to it.
         body = re.sub(r"\n\s*\[\d+\][^\n]*", "", body)
         body = re.sub(r"\[\d+\]", "", body)
+    if number in EXTRA_BOOKS:
+        body = re.sub(r"\n\s*\[(?:\d+|\*)[^\]]*\][^\n]*(?:\n[^\n]+)*", "", body)
+        body = re.sub(r"\[\d+\]", "", body)
     # Layout markup found in one edition.
     body = re.sub(r"/\*\s*(?:NIND|RIGHT)?|\*/", "", body)
 
@@ -135,6 +153,9 @@ def clean_book(raw, number, first_words):
         if skip_title:
             skip_title = False
             continue
+        if number in EXTRA_BOOKS and len(paragraph) < 150 and re.match(
+                r"(LETTER\b|[IVXL]+$|Book the )", paragraph):
+            continue
         if is_heading(paragraph):
             skip_title = number in SEPARATE_TITLES and paragraph.startswith("CHAPTER")
             continue
@@ -143,7 +164,10 @@ def clean_book(raw, number, first_words):
         cleaned = normalize(paragraph)
         if any(c.isalpha() for c in cleaned):
             paragraphs.append(cleaned)
-    return "\n".join(paragraphs) + "\n"
+    text = "\n".join(paragraphs) + "\n"
+    if number in EXTRA_BOOKS and len(text) > EXTRA_CHARS:
+        text = text[:text.rindex("\n", 0, EXTRA_CHARS) + 1]
+    return text
 
 
 def download(number):

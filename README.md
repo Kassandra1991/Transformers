@@ -1,6 +1,6 @@
 # Tokenisation
 
-This project teaches tokenization step by step in Python. It has three tiny hand-written tokenizers: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them uses an outside tokenizer library. Then the byte-level tokenizer feeds a tiny next-token prediction model in PyTorch. The same model is then trained on a whole book to show what overfitting looks like. After that comes one hand-written self-attention head, then a small GPT-style transformer. Then three such transformers guess the author of a passage, and the last step tries a small correction to their scores.
+This project teaches tokenization step by step in Python. It has three tiny hand-written tokenizers: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them uses an outside tokenizer library. Then the byte-level tokenizer feeds a tiny next-token prediction model in PyTorch. The same model is then trained on a whole book to show what overfitting looks like. After that comes one hand-written self-attention head, then a small GPT-style transformer. Then three such transformers guess the author of a passage, a small correction to their scores is tried, and the last step retrains them on a wider mix of books.
 
 ## Current design decisions
 
@@ -19,6 +19,7 @@ This project teaches tokenization step by step in Python. It has three tiny hand
 - In step 8 a small GPT-style transformer stacks 3 blocks, each with 4 attention heads, a feed-forward network, residual connections, and layer normalization. It keeps the data and training budget of step 7 so the comparison stays fair.
 - In step 9 one small GPT is trained for each of three authors with a shared tokenizer and equal data and budget. The model with the lowest loss on a passage names the author, and testing uses whole books held out from training.
 - In step 10 a per-model loss correction is fitted on one extra book per author. It is kept only if it helps on those books, and the test books are used once to measure it.
+- In step 11 the same amount of training text is spread over more books per author. The test books stay the same, and the new models are saved apart from the old ones.
 
 ## Step 1: words from one sentence
 
@@ -521,6 +522,123 @@ To go back to raw losses, delete `checkpoints/author_detector/correction.json`.
 ```
 
 The tests check the calibration books, that the correction offsets a biased model, that a useless correction is dropped, and that `predict` uses the saved correction.
+
+## Step 11: more varied training books
+
+Imagine learning to recognise a writer from only three of their novels. You may remember the characters and places of those novels more than the way the writer writes. Reading shorter pieces of seven novels might teach you more about the writer. `src/author_diversity.py` tries this with the author detector.
+
+### The extra books
+
+Ten more public-domain works from Project Gutenberg join the nine training books of step 9. They are stored in `data/authors/extra`.
+
+| Author | Added training books | Training books in total |
+| --- | --- | --- |
+| Charles Dickens | [The Pickwick Papers](https://www.gutenberg.org/ebooks/580), [Dombey and Son](https://www.gutenberg.org/ebooks/821), [Little Dorrit](https://www.gutenberg.org/ebooks/963), [Our Mutual Friend](https://www.gutenberg.org/ebooks/883) | 7 |
+| Jane Austen | [Lady Susan](https://www.gutenberg.org/ebooks/946), [Love and Freindship](https://www.gutenberg.org/ebooks/1212) | 5 |
+| Arthur Conan Doyle | [The Firm of Girdlestone](https://www.gutenberg.org/ebooks/13152), [Rodney Stone](https://www.gutenberg.org/ebooks/5148), [The Tragedy of the Korosko](https://www.gutenberg.org/ebooks/12555), [A Duet, with an Occasional Chorus](https://www.gutenberg.org/ebooks/5260) | 7 |
+
+All four new Doyle books are outside the Sherlock Holmes series, so Holmes drops from two thirds of his training text to about 29%. The new books cover business, boxing, adventure, and married life. *The Poison Belt* was left out because it shares characters with the test book *The Lost World*. All six finished Austen novels were already in use, so her additions are shorter early works. The *Love and Freindship* volume also holds other pieces she wrote as a teenager.
+
+### Design choices
+
+- **Only the mix changes.** The tokenizer, the model, the 2,000 training steps, and the seed are the same as in step 9.
+- **Same amount of text.** Each author still gets 451,365 tokens. The text is shared as evenly as possible across that author's books. A short book gives all it has, and the others split the rest.
+- **Same test.** The six test books and the 600 test passages are unchanged, and none of them is used for training or calibration. A test checks that the test files stay byte for byte the same.
+- **Same calibration rule.** Each set of models gets its own correction from step 10, kept only if it helps on the calibration books.
+- **Books chosen in advance.** The extra books were picked before training and were not changed after seeing the results.
+- **Several seeds.** A seed fixes the random start of training. Repeating both trainings with other seeds shows whether a difference is just one lucky start.
+- **Old models are kept.** The new models go to `checkpoints/author_detector_diverse`. The old ones stay in `checkpoints/author_detector`, and `predict` still uses them by default.
+- **Only openings are stored.** At most the first 250,000 characters of each extra book are kept, which is enough for its share.
+
+### Results from our run
+
+On the calibration books the new models scored 80.7% both with and without a correction, so the correction was dropped. Their calibrated column therefore repeats the raw one. The old models scored 81.5% there before calibration.
+
+| Test passages | Old, raw | New, raw | Old, calibrated | New, calibrated |
+| --- | --- | --- | --- | --- |
+| All 600 | 81.3% | 84.7% | 82.8% | 84.7% |
+| Dickens | 59.0% | 73.0% | 71.0% | 73.0% |
+| Austen | 96.0% | 94.5% | 97.0% | 94.5% |
+| Doyle | 89.0% | 86.5% | 80.5% | 86.5% |
+
+| Test book | Old, raw | New, raw | Old, calibrated | New, calibrated |
+| --- | --- | --- | --- | --- |
+| A Tale of Two Cities | 46% | 71% | 62% | 71% |
+| Hard Times | 72% | 75% | 80% | 75% |
+| Pride and Prejudice | 98% | 97% | 98% | 97% |
+| Persuasion | 94% | 92% | 96% | 92% |
+| The Hound of the Baskervilles | 95% | 87% | 89% | 87% |
+| The Lost World | 83% | 86% | 72% | 86% |
+
+| True author \ Predicted (new) | Dickens | Austen | Doyle |
+| --- | --- | --- | --- |
+| Dickens | 146 | 15 | 39 |
+| Austen | 6 | 189 | 5 |
+| Doyle | 19 | 8 | 173 |
+
+Applying the dropped correction anyway would give 84.5% overall: Dickens 78.5%, Austen 95.5%, Doyle 79.5%. The token-frequency baseline fell from 73.7% to 71.2% with the new mix.
+
+The same comparison averaged over five seeds (42 to 46):
+
+| Mean over 5 seeds | Old, raw | New, raw | Old, calibrated | New, calibrated |
+| --- | --- | --- | --- | --- |
+| All 600 | 80.5% | 83.2% | 81.5% | 83.9% |
+| Dickens | 59.1% | 67.4% | 67.0% | 74.0% |
+| Austen | 93.4% | 94.2% | 93.6% | 94.2% |
+| Doyle | 88.9% | 88.1% | 83.9% | 83.6% |
+
+Without calibration the new mix was ahead on four seeds and tied on one. With calibration it was ahead on all five.
+
+### Is the gain meaningful?
+
+The gain on these six books holds up across training seeds, but it is weak evidence that the detector is better on new books in general.
+
+- **Most of it comes from one book.** Without calibration the new models got 20 more passages right. *A Tale of Two Cities* alone added 25, so the other five books together lost 5. With calibration the gain is 11 passages, 9 of them from that same book.
+- **Even an optimistic test is unsure.** The McNemar test compares the passages that only one detector got right. It gives p = 0.085 without calibration and p = 0.36 with it. Both are above the usual 0.05 line. This test also treats the 600 passages as independent, although passages from one book are alike, so the real evidence is weaker still.
+- **The main run flatters Dickens.** Without calibration its gain for Dickens is 14 points, and the average over five seeds is about 8. The small drops for Austen and Doyle in the main run mostly disappear in the average.
+- **Dickens is where the change shows.** He gains 7 to 8 points on average. There are only two Dickens test books, and the per-book split was recorded for the main run only.
+- **The calibration books did not improve.** Raw accuracy there went from 81.5% to 80.7%.
+
+### Limits
+
+- Six test books are too few for a firm conclusion, and this is the third experiment measured on them. Each new idea chosen after seeing their results makes them a little less independent.
+- The wider mix also changes the topics. Less Holmes text probably explains the drop on *The Hound of the Baskervilles*.
+- Austen's early works are comic letters with unusual spelling, so they add a different kind of variety from the other authors' novels.
+- All three authors' training changed at once, so this experiment cannot say which author's new books caused the change.
+- Whether the correction is kept depends on the seed. The main run dropped it, and other seeds kept it.
+
+## How to run the diversity experiment
+
+Train the detector from step 9 first. This step takes about a minute.
+
+```bash
+.venv/bin/python src/author_diversity.py
+```
+
+To print the comparison again without retraining, or to repeat both trainings with four more seeds (about two minutes per seed):
+
+```bash
+.venv/bin/python src/author_diversity.py --reuse
+.venv/bin/python src/author_diversity.py --reuse --extra-seeds 4
+```
+
+To ask both detectors about the same passage:
+
+```bash
+head -n 2 data/authors/test/dickens/a_tale_of_two_cities.txt > /tmp/passage.txt
+.venv/bin/python src/author_detector.py predict --file /tmp/passage.txt
+.venv/bin/python src/author_detector.py predict --diverse --file /tmp/passage.txt
+```
+
+To go back to the old detector, leave out `--diverse` or delete `checkpoints/author_detector_diverse`.
+
+## How to run the diversity tests
+
+```bash
+.venv/bin/python -m unittest tests/test_author_diversity.py
+```
+
+The tests check that the extra books are clean and separate from the held-out books, that the test books are unchanged, that every author gets the same amount of text, and that a run leaves the old checkpoints untouched.
 
 ## How to run all tests
 

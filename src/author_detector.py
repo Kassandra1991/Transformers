@@ -33,6 +33,8 @@ from next_token_model import SEED
 
 
 CHECKPOINT_DIR = repo_root() / "checkpoints" / "author_detector"
+# Models trained on the wider mix of books from step 11.
+DIVERSE_DIR = repo_root() / "checkpoints" / "author_detector_diverse"
 
 CHARS_PER_BOOK = 400_000
 NUM_MERGES = 512
@@ -77,11 +79,15 @@ def sample_passages(ids, length=PASSAGE_TOKENS, count=PASSAGES_PER_BOOK):
 
 # ---------- training ----------
 
-def train_author_model(vocab_size, ids, steps=TRAINING_STEPS, **sizes):
+def train_author_model(vocab_size, ids, steps=TRAINING_STEPS, seed=SEED, **sizes):
     """Train one GPT. Every author gets the same start and the same budget."""
-    model = build_gpt_model(vocab_size, **sizes)
+    if seed == SEED:
+        model = build_gpt_model(vocab_size, **sizes)
+    else:
+        torch.manual_seed(seed)
+        model = GPTModel(vocab_size, **sizes)
     optimizer = torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE)
-    generator = torch.Generator().manual_seed(SEED)
+    generator = torch.Generator().manual_seed(seed)
     for _ in range(steps):
         loss = batch_loss(model, *make_batch(ids, model.context_size, BATCH_SIZE, generator))
         optimizer.zero_grad()
@@ -278,7 +284,8 @@ def run_prediction(text, folder=CHECKPOINT_DIR):
     try:
         tokenizer, models = load_detector(folder)
     except FileNotFoundError as error:
-        sys.exit(f"{error}. Run this first: python src/author_detector.py train")
+        command = "author_diversity.py" if Path(folder) == DIVERSE_DIR else "author_detector.py train"
+        sys.exit(f"{error}. Run this first: python src/{command}")
     try:
         losses, num_tokens = score_text(tokenizer, models, text)
     except ValueError as error:
@@ -315,13 +322,15 @@ def main(argv=None):
     source = guess.add_mutually_exclusive_group(required=True)
     source.add_argument("passage", nargs="?", help="the passage text")
     source.add_argument("--file", type=Path, help="a text file containing the passage")
+    guess.add_argument("--diverse", action="store_true",
+                       help="use the models trained on more books in step 11")
 
     args = parser.parse_args(argv)
     if args.command == "train":
         run_training(args.steps)
     else:
         text = args.file.read_text(encoding="utf-8") if args.file else args.passage
-        run_prediction(text)
+        run_prediction(text, DIVERSE_DIR if args.diverse else CHECKPOINT_DIR)
 
 
 if __name__ == "__main__":

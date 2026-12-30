@@ -1,6 +1,6 @@
 # Tokenisation
 
-This project teaches tokenization step by step in Python. It has three tiny hand-written tokenizers: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them uses an outside tokenizer library. Then the byte-level tokenizer feeds a tiny next-token prediction model in PyTorch. The same model is then trained on a whole book to show what overfitting looks like. After that comes one hand-written self-attention head, and the last step builds a small GPT-style transformer from it.
+This project teaches tokenization step by step in Python. It has three tiny hand-written tokenizers: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them uses an outside tokenizer library. Then the byte-level tokenizer feeds a tiny next-token prediction model in PyTorch. The same model is then trained on a whole book to show what overfitting looks like. After that comes one hand-written self-attention head, then a small GPT-style transformer. The last step uses three such transformers to guess the author of a passage.
 
 ## Current design decisions
 
@@ -17,6 +17,7 @@ This project teaches tokenization step by step in Python. It has three tiny hand
 - In step 6 a whole book is cut into a train part and a validation part before any training. The tokenizer and the model learn only from the train part, and the validation part shows whether the model is overfitting.
 - In step 7 one hand-written causal self-attention head looks at up to 32 tokens. A causal mask hides future tokens, and positional embeddings tell the model the order of tokens. It is compared with the previous model on the same validation tokens.
 - In step 8 a small GPT-style transformer stacks 3 blocks, each with 4 attention heads, a feed-forward network, residual connections, and layer normalization. It keeps the data and training budget of step 7 so the comparison stays fair.
+- In step 9 one small GPT is trained for each of three authors with a shared tokenizer and equal data and budget. The model with the lowest loss on a passage names the author, and testing uses whole books held out from training.
 
 ## Step 1: words from one sentence
 
@@ -368,6 +369,89 @@ Use the same `.venv` as in step 5. The demo also retrains the earlier models for
 ```
 
 The tests check the shapes, the stack of blocks, that every head hides future tokens, the residual connections, that future tokens do not affect earlier predictions, that training lowers the loss, and generation.
+
+## Step 9: an author detector
+
+`src/author_detector.py` guesses whether a passage was written by Charles Dickens, Jane Austen, or Arthur Conan Doyle. Each author gets a small GPT of their own. A model that learned one author's writing should be less surprised by new text from that author, so the model with the lowest loss on the passage wins.
+
+### The books
+
+All 15 books are public-domain fiction from Project Gutenberg. The cleaned text is in `data/authors`.
+
+| Author | Training books | Test books |
+| --- | --- | --- |
+| Charles Dickens | [Great Expectations](https://www.gutenberg.org/ebooks/1400), [Oliver Twist](https://www.gutenberg.org/ebooks/730), [David Copperfield](https://www.gutenberg.org/ebooks/766) | [A Tale of Two Cities](https://www.gutenberg.org/ebooks/98), [Hard Times](https://www.gutenberg.org/ebooks/786) |
+| Jane Austen | [Emma](https://www.gutenberg.org/ebooks/158), [Sense and Sensibility](https://www.gutenberg.org/ebooks/161), [Mansfield Park](https://www.gutenberg.org/ebooks/141) | [Pride and Prejudice](https://www.gutenberg.org/ebooks/1342), [Persuasion](https://www.gutenberg.org/ebooks/105) |
+| Arthur Conan Doyle | [The Adventures of Sherlock Holmes](https://www.gutenberg.org/ebooks/1661), [The Memoirs of Sherlock Holmes](https://www.gutenberg.org/ebooks/834), [The White Company](https://www.gutenberg.org/ebooks/903) | [The Hound of the Baskervilles](https://www.gutenberg.org/ebooks/2852), [The Lost World](https://www.gutenberg.org/ebooks/139) |
+
+Thanks to Project Gutenberg and the volunteers who produced these ebooks. Their credits are listed on the linked pages.
+
+### Design choices
+
+- **Whole books held out.** Passages from the same book share names, places, and plot. Testing on separate books shows whether the detector works on unseen writing.
+- **Cleaning.** `src/author_corpus.py` removes the Gutenberg header and footer, title pages, contents, prefaces, chapter headings, illustration captions, and layout markup. Each paragraph becomes one line.
+- **Normalization.** Editions use different quote marks and dashes. Some put speech in single quotes and others in double quotes. To stop the models from learning an editor's habits, every quote mark becomes `'`, every dash becomes `--`, accents are removed, and spacing is made uniform. Passages given to the command line go through the same function.
+- **One shared tokenizer.** The byte-level BPE tokenizer learns 512 merges from the training books only. Shared tokens make the losses of the three models comparable.
+- **Equal data.** The first 400,000 characters of each training book are used, and then every book is cut to the same number of tokens.
+- **Equal budget.** Each author gets the GPT from step 8 with the same starting weights, 2,000 steps, and the same learning rate. The settings were chosen before looking at the test results.
+- **Scoring.** A passage is cut into windows of 32 tokens. The loss is the average over every token after the first.
+- **Test passages.** 100 evenly spaced passages of 200 tokens, roughly 100 words, from each test book.
+- **Baseline.** A token-frequency model counts how often each author uses each token and ignores word order. It uses the same data and the same lowest-loss rule. It shows how much the GPT adds beyond simple word choice.
+- **Local checkpoints.** The tokenizer and the three models are saved in `checkpoints/`, which Git ignores.
+
+### Results from our run
+
+| Method | Accuracy on 600 passages |
+| --- | --- |
+| One GPT per author | 81.3% |
+| Token-frequency baseline | 73.7% |
+| Random guessing | 33.3% |
+
+| True author \ Predicted | Dickens | Austen | Doyle |
+| --- | --- | --- | --- |
+| Dickens | 118 | 17 | 65 |
+| Austen | 4 | 192 | 4 |
+| Doyle | 14 | 8 | 178 |
+
+The GPT models beat the baseline by about 8 points, but most of the accuracy is already available from token frequencies alone. On *The Lost World* the baseline was slightly better (86% against 83%). Dickens was the hardest: 72% on *Hard Times* and 46% on *A Tale of Two Cities*.
+
+### Limits
+
+- **Only three authors.** The detector always picks one of them, even for text by someone else.
+- **Few books.** Two test books per author give a rough estimate. One unusual book, such as *A Tale of Two Cities*, moves the result a lot.
+- **Topic and era are mixed with style.** The three authors wrote in different decades about different subjects. *The Hound of the Baskervilles* shares characters with two training books. Some edition habits, such as spelling, may remain after normalization.
+- **Raw losses are compared directly.** A model trained on more varied writing can have a higher loss on everything, which may explain part of the weak Dickens result. There is no calibration.
+- **Short passages are less reliable.** Accuracy was measured on 200-token passages.
+- **One run.** The models were trained once with one seed and were not tuned.
+
+## How to run the author detector
+
+Training and evaluation take about a minute on an Apple silicon laptop.
+
+```bash
+.venv/bin/python src/author_detector.py train
+```
+
+Then give it a passage, or a file that contains one:
+
+```bash
+.venv/bin/python src/author_detector.py predict "It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife. However little known the feelings or views of such a man may be on his first entering a neighbourhood, this truth is so well fixed in the minds of the surrounding families, that he is considered as the rightful property of some one or other of their daughters."
+.venv/bin/python src/author_detector.py predict --file passage.txt
+```
+
+To download and clean the books again:
+
+```bash
+python3 src/author_corpus.py
+```
+
+## How to run the author detector tests
+
+```bash
+.venv/bin/python -m unittest tests/test_author_detector.py
+```
+
+The tests check cleaning, normalization, separate test books, equal data, scoring, the baseline, the metrics, saving and loading, and the prediction command. They use tiny models and do not need the saved checkpoints.
 
 ## How to run all tests
 

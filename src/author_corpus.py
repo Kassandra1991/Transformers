@@ -1,0 +1,157 @@
+"""Download and clean the books used by the author detector.
+
+The cleaned books are already stored in data/authors, so this script
+only needs to run if you want to rebuild them.
+"""
+
+import re
+import time
+import unicodedata
+import urllib.request
+
+from bpe_tokenizer import repo_root
+
+
+CORPUS_DIR = repo_root() / "data" / "authors"
+
+AUTHORS = {
+    "dickens": "Charles Dickens",
+    "austen": "Jane Austen",
+    "doyle": "Arthur Conan Doyle",
+}
+
+# (author, split, Gutenberg number, title, first words of the story)
+# Everything before the first words is a title page, contents, or preface.
+BOOKS = [
+    ("dickens", "train", 1400, "Great Expectations", "My father’s family name"),
+    ("dickens", "train", 730, "Oliver Twist", "Among other public buildings"),
+    ("dickens", "train", 766, "David Copperfield", "Whether I shall turn out"),
+    ("dickens", "test", 98, "A Tale of Two Cities", "It was the best of times"),
+    ("dickens", "test", 786, "Hard Times", "‘NOW, what I want is, Facts."),
+    ("austen", "train", 158, "Emma", "Emma Woodhouse, handsome"),
+    ("austen", "train", 161, "Sense and Sensibility", "The family of Dashwood"),
+    ("austen", "train", 141, "Mansfield Park", "About thirty years ago Miss Maria Ward"),
+    ("austen", "test", 1342, "Pride and Prejudice", "It is a truth universally"),
+    ("austen", "test", 105, "Persuasion", "Sir Walter Elliot, of Kellynch Hall"),
+    ("doyle", "train", 1661, "The Adventures of Sherlock Holmes", "To Sherlock Holmes she is always"),
+    ("doyle", "train", 834, "The Memoirs of Sherlock Holmes", "I am afraid, Watson, that I shall"),
+    ("doyle", "train", 903, "The White Company", "The great bell of Beaulieu"),
+    ("doyle", "test", 2852, "The Hound of the Baskervilles", "Mr. Sherlock Holmes, who was usually"),
+    ("doyle", "test", 139, "The Lost World", "Mr. Hungerton, her father"),
+]
+
+# Text after these markers is an editor's footnote or a printer's note.
+END_MARKERS = {786: "FOOTNOTES", 1342: "CHISWICK PRESS"}
+
+
+def book_path(author, split, title):
+    slug = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")
+    return CORPUS_DIR / split / author / f"{slug}.txt"
+
+
+def load_books(split):
+    """Return {author: [(title, text), ...]} for 'train' or 'test'."""
+    books = {author: [] for author in AUTHORS}
+    for author, book_split, _, title, _ in BOOKS:
+        if book_split == split:
+            text = book_path(author, split, title).read_text(encoding="utf-8")
+            books[author].append((title, text))
+    return books
+
+
+def strip_boilerplate(raw):
+    """Keep only the text between the Project Gutenberg start and end lines."""
+    match = re.search(r"\*\*\* ?START OF.*?\*\*\*(.*)\*\*\* ?END OF", raw, re.S)
+    if not match:
+        raise ValueError("Project Gutenberg start or end line not found")
+    return match.group(1).strip()
+
+
+def normalize(text):
+    """Give quotes, dashes, and spacing one common form.
+
+    Editions differ in these details for reasons that have nothing to do
+    with the author. The same function is used on passages given to the CLI.
+    """
+    # Some editions put speech in single quotes and others in double
+    # quotes, so every quote mark becomes the same character.
+    text = re.sub(r"[\"“”„‘’‚`´]", "'", text)
+    text = re.sub(r"'{2,}", "'", text)
+    # Every kind of dash becomes "--" with no spaces around it.
+    text = re.sub(r"\s*(?:[—–―]|-{2,})\s*", "--", text)
+    text = text.replace("…", "...")
+    text = re.sub(r"\.(?: ?\.){2,}", "...", text)
+    text = text.replace("æ", "ae").replace("œ", "oe").replace("Æ", "Ae").replace("Œ", "Oe")
+    text = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    # Remove italic markers and other leftover markup.
+    text = re.sub(r"[_*\[\]{}|<>]", "", text)
+    return " ".join(text.split())
+
+
+def is_heading(paragraph):
+    """True for chapter titles, part numbers, and 'The End' lines."""
+    plain = paragraph.replace("_", "").strip()
+    if len(plain) > 300:
+        return False
+    if re.match(r"(?i)(chapter|volume|book the)\s+([ivxlc]+|\d+|first|second|third|last)\b", plain):
+        return True
+    if re.match(r"[IVXL]+\.(\s|$)", plain) and len(plain) < 80:
+        return True
+    if re.fullmatch(r"(?i)(finis|the end)\.?", plain):
+        return True
+    letters = [c for c in plain if c.isalpha()]
+    return len(letters) > 3 and all(c.isupper() for c in letters) and len(plain) < 100
+
+
+def clean_book(raw, number, first_words):
+    """Turn a downloaded Gutenberg file into one clean paragraph per line."""
+    body = strip_boilerplate(raw.replace("\r\n", "\n"))
+    body = body[body.index(first_words):]
+    if number in END_MARKERS:
+        body = body[:body.rindex(END_MARKERS[number])]
+
+    # Illustration captions, which may contain another bracket pair.
+    body = re.sub(r"\[(?:Illustration|Picture)(?:[^\[\]]|\[[^\]]*\])*\]", "", body)
+    # Layout markup found in one edition.
+    body = re.sub(r"/\*\s*(?:NIND|RIGHT)?|\*/", "", body)
+
+    paragraphs = []
+    skip_title = False
+    for block in re.split(r"\n\s*\n", body):
+        paragraph = " ".join(block.split())
+        if not paragraph:
+            continue
+        if skip_title:
+            skip_title = False
+            continue
+        if is_heading(paragraph):
+            # The Lost World puts each chapter title in its own paragraph.
+            skip_title = number == 139 and paragraph.startswith("CHAPTER")
+            continue
+        # One heading is glued to the paragraph after it.
+        paragraph = re.sub(r"^CHAPTER [IVXL]+\. [A-Z ,'’\-]+\. ", "", paragraph)
+        cleaned = normalize(paragraph)
+        if any(c.isalpha() for c in cleaned):
+            paragraphs.append(cleaned)
+    return "\n".join(paragraphs) + "\n"
+
+
+def download(number):
+    url = f"https://www.gutenberg.org/cache/epub/{number}/pg{number}.txt"
+    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return response.read().decode("utf-8-sig")
+
+
+def main():
+    for author, split, number, title, first_words in BOOKS:
+        path = book_path(author, split, title)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        text = clean_book(download(number), number, first_words)
+        path.write_text(text, encoding="utf-8")
+        print(f"{split:5}  {author:8}  {len(text):>9,} characters  {title}")
+        time.sleep(1)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,6 +1,6 @@
 # Tokenisation
 
-This project has tiny tokenizers written in Python: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them trains a language model, and none of them uses an outside tokenizer library.
+This project teaches tokenization step by step in Python. It has three tiny hand-written tokenizers: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them uses an outside tokenizer library. The last step uses the byte-level tokenizer to train a tiny next-token prediction model in PyTorch.
 
 ## Current design decisions
 
@@ -11,6 +11,9 @@ This project has tiny tokenizers written in Python: a word tokenizer, a characte
 - BPE starts from characters and learns frequent pairs. The training run uses a small fixed number of merges, 12, so the demo stays readable.
 - An unseen word in BPE is split into known pieces. It does not become one `<UNK>` token when its characters were seen in training.
 - Bytes cover every text, while characters from the training text do not. Byte-level BPE starts from the 256 bytes, so an unseen character becomes bytes and can be decoded back. Character-level BPE turns that same unseen character into `<UNK>`.
+- The next-token model is only an embedding table and one linear layer. It looks at the last 4 tokens and predicts the next one. This is enough to show how token ids become learned numbers before we add a transformer.
+- The model reuses the byte-level BPE tokenizer with the same 8 merges and trains on the CPU with a fixed seed, so the demo runs in seconds and gives the same output each time on the same machine.
+- The tiny training text is only for learning. The model mostly memorizes it.
 
 ## Step 1: words from one sentence
 
@@ -148,3 +151,59 @@ python3 -m unittest tests/test_byte_bpe_tokenizer.py
 ```
 
 The tests check that character BPE turns `€` into `<UNK>`, and that byte BPE encodes `€` as bytes and restores the sentence.
+
+## Step 5: embeddings and next-token prediction
+
+A token id is only a label. Id `258` says nothing about how the token `in` is used. This step, in `src/next_token_model.py`, lets a model learn that from text.
+
+1. The byte-level BPE tokenizer from step 4 turns `data/england_history.txt` into ids.
+2. Each training example is a window of 4 ids. Its target is the id right after the window. The window then moves one token forward, so the targets are the same text shifted one step ahead.
+3. An embedding table holds one vector of 8 numbers for every token. The model looks up the vectors of the 4 input tokens.
+4. The 4 vectors are joined into one, and a linear layer gives a score to every token in the vocabulary.
+5. The loss measures how surprised the model is by the correct next token. Training lowers the loss by changing both the embeddings and the linear layer.
+6. To generate text, the model picks a next token using its scores, adds it to the text, and repeats.
+
+### Design choices
+
+- **Embedding plus a linear layer.** Two learned layers are easy to follow. There is no transformer yet.
+- **A context of 4 tokens.** One previous token is often too little to guess the next one. Four tokens let the model learn short phrases.
+- **8 numbers per embedding.** The whole vector fits on one line, so you can compare it before and after training.
+- **The same tokenizer as step 4.** It keeps its 8 merges and its vocabulary of 264 tokens.
+- **CPU, 300 steps, fixed seed 42.** The demo needs no GPU and finishes in seconds. Exact numbers can differ slightly on another machine or PyTorch version.
+
+Before training, the model picks tokens almost at random. Some of those bytes are not valid text, so the demo shows them as `�` or as escape codes.
+
+### Limit of this step
+
+`data/england_history.txt` has only three short paragraphs. It is meant for learning how the pieces fit together. The model mostly memorizes this text and stitches its phrases back together. A low loss here shows that memorization worked. It does not show that the model understands English or history, and the generated text can state wrong facts.
+
+## How to run the next-token demo
+
+This step needs PyTorch. Create a local environment once, from the repository root:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
+
+Then run the demo:
+
+```bash
+.venv/bin/python src/next_token_model.py
+```
+
+## How to run the next-token tests
+
+```bash
+.venv/bin/python -m unittest tests/test_next_token_model.py
+```
+
+The tests check the shapes, the shifted targets, that training lowers the loss and changes an embedding, and that generation is repeatable.
+
+To run all tests in the project:
+
+```bash
+.venv/bin/python -m unittest discover -s tests
+```
+
+If PyTorch is not installed, the next-token tests are skipped and the tokenizer tests still run.

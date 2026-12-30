@@ -1,0 +1,3 @@
+torch>=2.2
+# NumPy is optional for PyTorch. Installing it avoids a startup warning.
+numpy>=1.26

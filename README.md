@@ -1,6 +1,6 @@
 # Tokenisation
 
-This project teaches tokenization step by step in Python. It has three tiny hand-written tokenizers: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them uses an outside tokenizer library. Then the byte-level tokenizer feeds a tiny next-token prediction model in PyTorch. The same model is then trained on a whole book to show what overfitting looks like. After that comes one hand-written self-attention head, then a small GPT-style transformer. The last step uses three such transformers to guess the author of a passage.
+This project teaches tokenization step by step in Python. It has three tiny hand-written tokenizers: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them uses an outside tokenizer library. Then the byte-level tokenizer feeds a tiny next-token prediction model in PyTorch. The same model is then trained on a whole book to show what overfitting looks like. After that comes one hand-written self-attention head, then a small GPT-style transformer. Then three such transformers guess the author of a passage, and the last step tries a small correction to their scores.
 
 ## Current design decisions
 
@@ -18,6 +18,7 @@ This project teaches tokenization step by step in Python. It has three tiny hand
 - In step 7 one hand-written causal self-attention head looks at up to 32 tokens. A causal mask hides future tokens, and positional embeddings tell the model the order of tokens. It is compared with the previous model on the same validation tokens.
 - In step 8 a small GPT-style transformer stacks 3 blocks, each with 4 attention heads, a feed-forward network, residual connections, and layer normalization. It keeps the data and training budget of step 7 so the comparison stays fair.
 - In step 9 one small GPT is trained for each of three authors with a shared tokenizer and equal data and budget. The model with the lowest loss on a passage names the author, and testing uses whole books held out from training.
+- In step 10 a per-model loss correction is fitted on one extra book per author. It is kept only if it helps on those books, and the test books are used once to measure it.
 
 ## Step 1: words from one sentence
 
@@ -420,7 +421,7 @@ The GPT models beat the baseline by about 8 points, but most of the accuracy is 
 - **Only three authors.** The detector always picks one of them, even for text by someone else.
 - **Few books.** Two test books per author give a rough estimate. One unusual book, such as *A Tale of Two Cities*, moves the result a lot.
 - **Topic and era are mixed with style.** The three authors wrote in different decades about different subjects. *The Hound of the Baskervilles* shares characters with two training books. Some edition habits, such as spelling, may remain after normalization.
-- **Raw losses are compared directly.** A model trained on more varied writing can have a higher loss on everything, which may explain part of the weak Dickens result. There is no calibration.
+- **Raw losses are compared directly.** A model trained on more varied writing can have a higher loss on everything, which may explain part of the weak Dickens result. This step has no calibration. Step 10 tries one.
 - **Short passages are less reliable.** Accuracy was measured on 200-token passages.
 - **One run.** The models were trained once with one seed and were not tuned.
 
@@ -452,6 +453,74 @@ python3 src/author_corpus.py
 ```
 
 The tests check cleaning, normalization, separate test books, equal data, scoring, the baseline, the metrics, saving and loading, and the prediction command. They use tiny models and do not need the saved checkpoints.
+
+## Step 10: a loss correction for each model
+
+In step 9 many Dickens passages were given to Doyle. `src/author_calibration.py` checks whether adding one fixed number to each model's loss reduces that imbalance. The models themselves are not retrained.
+
+### Calibration books
+
+These public-domain books from Project Gutenberg are used only to fit the correction. They are stored in `data/authors/calibration`.
+
+- Charles Dickens: [Bleak House](https://www.gutenberg.org/ebooks/1023)
+- Jane Austen: [Northanger Abbey](https://www.gutenberg.org/ebooks/121)
+- Arthur Conan Doyle: [The Sign of the Four](https://www.gutenberg.org/ebooks/2097)
+
+### Design choices
+
+- **One number per model.** The corrected loss is the raw loss plus that model's correction. The lowest corrected loss wins.
+- **Separate books.** The correction is fitted on 200 passages from each calibration book. The test books play no part in fitting it or in deciding whether to keep it.
+- **Fitting.** The corrections are chosen so that the true author gets a high probability on the calibration passages. A small penalty keeps them close to zero.
+- **Keep only if it helps.** Each calibration book is cut into 5 contiguous parts. The correction is fitted on four parts and checked on the fifth, in turn. It is kept only if this cross-validated accuracy is higher than the accuracy without it.
+- **One look at the test books.** The method and its settings were fixed before the test evaluation.
+- **Saved next to the models.** The correction goes to `checkpoints/author_detector/correction.json`, and `predict` uses it. Retraining the models deletes it.
+
+### Results from our run
+
+On the calibration books accuracy went from 81.5% to 82.2%, so the correction was kept: Dickens −0.027, Austen −0.021, Doyle +0.047.
+
+| Test book | Before | After |
+| --- | --- | --- |
+| A Tale of Two Cities | 46% | 62% |
+| Hard Times | 72% | 80% |
+| Pride and Prejudice | 98% | 98% |
+| Persuasion | 94% | 96% |
+| The Hound of the Baskervilles | 95% | 89% |
+| The Lost World | 83% | 72% |
+| All 600 passages | 81.3% | 82.8% |
+
+| True author \ Predicted (after) | Dickens | Austen | Doyle |
+| --- | --- | --- | --- |
+| Dickens | 142 | 23 | 35 |
+| Austen | 5 | 194 | 1 |
+| Doyle | 27 | 12 | 161 |
+
+The overall gain is small: 9 more correct passages out of 600. The correction mostly moves answers from Doyle to Dickens. Dickens improves from 118 to 142 correct passages, and Doyle drops from 178 to 161. With so few books, a gain of this size is not convincing evidence that the correction is better.
+
+### Limits
+
+- One calibration book per author is very little. The correction reflects the quirks of those three books. The Doyle book is a Sherlock Holmes story, and the non-Holmes test book *The Lost World* lost the most.
+- Cross-validation inside the same books is easier than a new book, so it can be too optimistic.
+- The calibration losses do not show that the Dickens model is worse on everything. On the calibration books the Doyle model was close behind it on Dickens text.
+- The test results from step 9 were known before this step was planned, which is why the method was fixed in advance.
+
+## How to run the calibration
+
+Train the detector from step 9 first. The calibration itself takes a few seconds.
+
+```bash
+.venv/bin/python src/author_calibration.py
+```
+
+To go back to raw losses, delete `checkpoints/author_detector/correction.json`.
+
+## How to run the calibration tests
+
+```bash
+.venv/bin/python -m unittest tests/test_author_calibration.py
+```
+
+The tests check the calibration books, that the correction offsets a biased model, that a useless correction is dropped, and that `predict` uses the saved correction.
 
 ## How to run all tests
 

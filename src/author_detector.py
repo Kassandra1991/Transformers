@@ -159,6 +159,8 @@ def load_tokenizer(path):
 def save_detector(folder, tokenizer, models, sizes):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
+    # A correction fitted for older models no longer applies.
+    (folder / "correction.json").unlink(missing_ok=True)
     save_tokenizer(tokenizer, folder / "tokenizer.json")
     for author, model in models.items():
         torch.save({"sizes": sizes, "weights": model.state_dict()}, folder / f"{author}.pt")
@@ -177,6 +179,16 @@ def load_detector(folder=CHECKPOINT_DIR):
         model.eval()
         models[author] = model
     return tokenizer, models
+
+
+def save_correction(folder, correction):
+    """Save {author: number added to its loss}. An empty dict means none."""
+    (Path(folder) / "correction.json").write_text(json.dumps(correction), encoding="utf-8")
+
+
+def load_correction(folder=CHECKPOINT_DIR):
+    path = Path(folder) / "correction.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
 def score_text(tokenizer, models, text):
@@ -273,9 +285,18 @@ def run_prediction(text, folder=CHECKPOINT_DIR):
         sys.exit(str(error))
 
     print(f"Passage length: {num_tokens} tokens")
-    print("Loss per model (lower means a better fit):")
-    for author, loss in sorted(losses.items(), key=lambda item: item[1]):
-        print(f"  {AUTHORS[author]:<20} {loss:.3f}")
+    correction = load_correction(folder)
+    if correction:
+        corrected = {author: loss + correction[author] for author, loss in losses.items()}
+        print("Loss per model (lower means a better fit):")
+        print(f"  {'':<20} {'raw':>7} {'corrected':>10}")
+        for author in sorted(corrected, key=corrected.get):
+            print(f"  {AUTHORS[author]:<20} {losses[author]:>7.3f} {corrected[author]:>10.3f}")
+        losses = corrected
+    else:
+        print("Loss per model (lower means a better fit):")
+        for author, loss in sorted(losses.items(), key=lambda item: item[1]):
+            print(f"  {AUTHORS[author]:<20} {loss:.3f}")
     print(f"Predicted author: {AUTHORS[predict(losses)]}")
     if num_tokens < PASSAGE_TOKENS:
         print(f"Note: accuracy was measured on {PASSAGE_TOKENS}-token passages. "

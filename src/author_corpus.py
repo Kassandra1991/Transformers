@@ -38,10 +38,17 @@ BOOKS = [
     ("doyle", "train", 903, "The White Company", "The great bell of Beaulieu"),
     ("doyle", "test", 2852, "The Hound of the Baskervilles", "Mr. Sherlock Holmes, who was usually"),
     ("doyle", "test", 139, "The Lost World", "Mr. Hungerton, her father"),
+    # Step 10: one more book per author, used only to fit the loss correction.
+    ("dickens", "calibration", 1023, "Bleak House", "London. Michaelmas term"),
+    ("austen", "calibration", 121, "Northanger Abbey", "No one who had ever seen"),
+    ("doyle", "calibration", 2097, "The Sign of the Four", "Sherlock Holmes took his bottle"),
 ]
 
 # Text after these markers is an editor's footnote or a printer's note.
-END_MARKERS = {786: "FOOTNOTES", 1342: "CHISWICK PRESS"}
+END_MARKERS = {786: "FOOTNOTES", 1342: "CHISWICK PRESS", 121: "A NOTE ON THE TEXT"}
+
+# These books put each chapter title in its own paragraph.
+SEPARATE_TITLES = {139, 1023}
 
 
 def book_path(author, split, title):
@@ -50,7 +57,7 @@ def book_path(author, split, title):
 
 
 def load_books(split):
-    """Return {author: [(title, text), ...]} for 'train' or 'test'."""
+    """Return {author: [(title, text), ...]} for 'train', 'test', or 'calibration'."""
     books = {author: [] for author in AUTHORS}
     for author, book_split, _, title, _ in BOOKS:
         if book_split == split:
@@ -112,6 +119,10 @@ def clean_book(raw, number, first_words):
 
     # Illustration captions, which may contain another bracket pair.
     body = re.sub(r"\[(?:Illustration|Picture)(?:[^\[\]]|\[[^\]]*\])*\]", "", body)
+    if number == 121:
+        # A footnote and the marker that points to it.
+        body = re.sub(r"\n\s*\[\d+\][^\n]*", "", body)
+        body = re.sub(r"\[\d+\]", "", body)
     # Layout markup found in one edition.
     body = re.sub(r"/\*\s*(?:NIND|RIGHT)?|\*/", "", body)
 
@@ -125,8 +136,7 @@ def clean_book(raw, number, first_words):
             skip_title = False
             continue
         if is_heading(paragraph):
-            # The Lost World puts each chapter title in its own paragraph.
-            skip_title = number == 139 and paragraph.startswith("CHAPTER")
+            skip_title = number in SEPARATE_TITLES and paragraph.startswith("CHAPTER")
             continue
         # One heading is glued to the paragraph after it.
         paragraph = re.sub(r"^CHAPTER [IVXL]+\. [A-Z ,'’\-]+\. ", "", paragraph)

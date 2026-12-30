@@ -1,6 +1,6 @@
 # Tokenisation
 
-This project teaches tokenization step by step in Python. It has three tiny hand-written tokenizers: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them uses an outside tokenizer library. Then the byte-level tokenizer feeds a tiny next-token prediction model in PyTorch. The same model is then trained on a whole book to show what overfitting looks like. After that comes one hand-written self-attention head, then a small GPT-style transformer. Then three such transformers guess the author of a passage, a small correction to their scores is tried, and the last step retrains them on a wider mix of books.
+This project teaches tokenization step by step in Python. It has three tiny hand-written tokenizers: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them uses an outside tokenizer library. Then the byte-level tokenizer feeds a tiny next-token prediction model in PyTorch. The same model is then trained on a whole book to show what overfitting looks like. After that comes one hand-written self-attention head, then a small GPT-style transformer. Then three such transformers guess the author of a passage, a small correction to their scores is tried, they are retrained on a wider mix of books, and the last step compares both versions on fresh books.
 
 ## Current design decisions
 
@@ -20,6 +20,7 @@ This project teaches tokenization step by step in Python. It has three tiny hand
 - In step 9 one small GPT is trained for each of three authors with a shared tokenizer and equal data and budget. The model with the lowest loss on a passage names the author, and testing uses whole books held out from training.
 - In step 10 a per-model loss correction is fitted on one extra book per author. It is kept only if it helps on those books, and the test books are used once to measure it.
 - In step 11 the same amount of training text is spread over more books per author. The test books stay the same, and the new models are saved apart from the old ones.
+- In step 12 the two detectors are compared on 20 fresh books with a success criterion fixed in advance. Each book counts as one observation.
 
 ## Step 1: words from one sentence
 
@@ -639,6 +640,105 @@ To go back to the old detector, leave out `--diverse` or delete `checkpoints/aut
 ```
 
 The tests check that the extra books are clean and separate from the held-out books, that the test books are unchanged, that every author gets the same amount of text, and that a run leaves the old checkpoints untouched.
+
+## Step 12: a fair test on fresh books
+
+If you practise on the same exam questions again and again, a better score may only mean that you know those questions. Steps 9, 10, and 11 all used the same six test books. `src/author_fresh_test.py` gives both detectors an exam neither has seen.
+
+### The fresh books
+
+Twenty public-domain works from Project Gutenberg, ten per author, were chosen before any model scored them. None was used in an earlier step. Austen is left out because all her finished novels are already in use, but the detector can still answer "Austen".
+
+- **Charles Dickens:** all five remaining novels, [Nicholas Nickleby](https://www.gutenberg.org/ebooks/967), [The Old Curiosity Shop](https://www.gutenberg.org/ebooks/700), [Barnaby Rudge](https://www.gutenberg.org/ebooks/917), [Martin Chuzzlewit](https://www.gutenberg.org/ebooks/968), and [The Mystery of Edwin Drood](https://www.gutenberg.org/ebooks/564), and his five Christmas novellas, [A Christmas Carol](https://www.gutenberg.org/ebooks/46), [The Chimes](https://www.gutenberg.org/ebooks/653), [The Cricket on the Hearth](https://www.gutenberg.org/ebooks/678), [The Battle of Life](https://www.gutenberg.org/ebooks/676), and [The Haunted Man](https://www.gutenberg.org/ebooks/644).
+- **Arthur Conan Doyle:** eight standalone novels and novellas, [Micah Clarke](https://www.gutenberg.org/ebooks/9504), [The Refugees](https://www.gutenberg.org/ebooks/11413), [Uncle Bernac](https://www.gutenberg.org/ebooks/10581), [The Mystery of Cloomber](https://www.gutenberg.org/ebooks/7964), [The Doings of Raffles Haw](https://www.gutenberg.org/ebooks/8394), [Beyond the City](https://www.gutenberg.org/ebooks/356), [The Parasite](https://www.gutenberg.org/ebooks/355), and [The Great Shadow](https://www.gutenberg.org/ebooks/11656), and two story collections, [Round the Red Lamp](https://www.gutenberg.org/ebooks/423) and [The Captain of the Polestar](https://www.gutenberg.org/ebooks/294).
+
+### Success criterion
+
+This rule was also fixed before the test was run. The main comparison is between the two detectors as `predict` uses them: the old one with its correction from step 10, and the diverse one as configured in step 11, which in our run means without a correction.
+
+Switch to the diverse detector only if both are true. Otherwise keep the old one.
+
+1. Its accuracy is at least **2 percentage points** higher, averaged over the 20 books.
+2. A book-level test gives **p < 0.05**.
+
+The same comparison with both corrections switched off is reported for interest and does not affect the decision.
+
+### Design choices
+
+- **One book is one vote.** Passages from the same book are alike, so 2,000 passages are much less evidence than 2,000 independent answers. The test looks only at the 20 differences, one per book.
+- **Permutation test.** Suppose the two detectors are equally good. Then each book's difference could just as well point the other way. The test tries every possible way of flipping the signs of the 20 differences and counts how often the total is at least as large as the one observed. That share is the p-value.
+- **No shared characters.** Sherlock Holmes, Professor Challenger, and *Sir Nigel* (a prequel to *The White Company*) are excluded. *The Exploits of Brigadier Gerard* is excluded because Gerard also appears in *Uncle Bernac*. From *The Great Shadow* volume only the title novella is used. Two stories are dropped from *The Captain of the Polestar*: one that Doyle reused in *The Mystery of Cloomber* and one that parodies other writers.
+- **Excerpts from the whole book.** `data/authors/fresh` holds ten excerpts of 8,000 characters spread evenly over each book. Ten passages of 200 tokens come from each excerpt, so every book has 100 passages.
+- **Nothing changes on disk.** The script only reads the saved models and corrections.
+
+### Results from our run
+
+| Mean accuracy | Old, configured | Diverse, configured | Old, raw | Diverse, raw |
+| --- | --- | --- | --- | --- |
+| All 20 books | 78.85% | 82.5% | 79.5% | 82.5% |
+| Dickens | 83.1% | 80.0% | 74.4% | 80.0% |
+| Doyle | 74.6% | 85.0% | 84.6% | 85.0% |
+
+| Comparison | Mean change | Diverse better | Diverse worse | Tied | p |
+| --- | --- | --- | --- | --- | --- |
+| As configured (decides) | +3.65 points | 12 | 8 | 0 | 0.12 |
+| Without calibration | +3.0 points | 11 | 8 | 1 | 0.10 |
+
+**The criterion is not met, so the old detector stays the default.** The gain is large enough, but it is too uneven across books to rule out chance. The comparison without calibration would not have passed either.
+
+| Book | Author | Old, configured | Diverse, configured | Old, raw | Diverse, raw |
+| --- | --- | --- | --- | --- | --- |
+| Nicholas Nickleby | Dickens | 75% | 69% | 68% | 69% |
+| The Old Curiosity Shop | Dickens | 83% | 78% | 73% | 78% |
+| Barnaby Rudge | Dickens | 81% | 80% | 66% | 80% |
+| Martin Chuzzlewit | Dickens | 76% | 91% | 72% | 91% |
+| The Mystery of Edwin Drood | Dickens | 85% | 80% | 70% | 80% |
+| A Christmas Carol | Dickens | 88% | 82% | 79% | 82% |
+| The Chimes | Dickens | 95% | 84% | 89% | 84% |
+| The Cricket on the Hearth | Dickens | 82% | 71% | 76% | 71% |
+| The Battle of Life | Dickens | 84% | 82% | 77% | 82% |
+| The Haunted Man | Dickens | 82% | 83% | 74% | 83% |
+| Micah Clarke | Doyle | 88% | 89% | 93% | 89% |
+| The Refugees | Doyle | 88% | 94% | 94% | 94% |
+| Uncle Bernac | Doyle | 83% | 87% | 89% | 87% |
+| The Mystery of Cloomber | Doyle | 66% | 74% | 80% | 74% |
+| The Doings of Raffles Haw | Doyle | 73% | 84% | 85% | 84% |
+| Beyond the City | Doyle | 59% | 86% | 70% | 86% |
+| The Parasite | Doyle | 71% | 78% | 85% | 78% |
+| The Great Shadow | Doyle | 79% | 95% | 87% | 95% |
+| Round the Red Lamp | Doyle | 79% | 89% | 88% | 89% |
+| The Captain of the Polestar | Doyle | 60% | 74% | 75% | 74% |
+
+These observations were made after seeing the results:
+
+- The evidence leans towards the diverse detector. Failing the test means the gain is unproven. It does not show that the old detector is better.
+- In the main comparison the diverse detector won on all ten Doyle books and lost on eight Dickens books. Most of that split comes from the old correction, which moves answers from Doyle to Dickens. On these books the correction lowered the old detector from 79.5% to 78.85%.
+- Without calibration the gain is mostly on Dickens (+5.6 points), as in step 11. More non-Holmes training text barely changed Doyle (+0.4 points).
+- The old detector recognised Dickens much better here than on the six earlier test books (74.4% against 59.0% raw). *A Tale of Two Cities* looks like an unusually hard book.
+
+### Limits
+
+- Twenty books are still few. A real gain of about 3 points often fails a test of this size.
+- Only the saved models from one training seed were compared.
+- There are no fresh Austen books, and no Sherlock Holmes stories, where the old detector may have an advantage.
+- Half of the Dickens books are Christmas novellas, which are alike in mood and period. *Uncle Bernac* and *The Great Shadow* both involve Napoleon.
+- These books have now been seen. A later change chosen because of these results needs new books again.
+
+## How to run the fresh test
+
+The models from steps 9 and 11 must exist. The test takes under ten seconds.
+
+```bash
+.venv/bin/python src/author_fresh_test.py
+```
+
+## How to run the fresh test's tests
+
+```bash
+.venv/bin/python -m unittest tests/test_author_fresh_test.py
+```
+
+The tests check that the books and the criterion are the ones fixed in advance, that the books do not overlap earlier ones, that the permutation test is right, and that only the configured comparison decides.
 
 ## How to run all tests
 

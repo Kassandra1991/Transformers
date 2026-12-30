@@ -53,6 +53,27 @@ BOOKS = [
     ("doyle", "extra", 5148, "Rodney Stone", "ON this, the first of January"),
     ("doyle", "extra", 12555, "The Tragedy of the Korosko", "The public may possibly wonder"),
     ("doyle", "extra", 5260, "A Duet, with an Occasional Chorus", "THESE are the beginnings"),
+    # Step 12: fresh test books, chosen before any model saw them.
+    ("dickens", "fresh", 967, "Nicholas Nickleby", "There once lived, in a sequestered"),
+    ("dickens", "fresh", 700, "The Old Curiosity Shop", "Although I am an old man"),
+    ("dickens", "fresh", 917, "Barnaby Rudge", "In the year 1775, there stood"),
+    ("dickens", "fresh", 968, "Martin Chuzzlewit", "As no lady or gentleman"),
+    ("dickens", "fresh", 564, "The Mystery of Edwin Drood", "An ancient English Cathedral"),
+    ("dickens", "fresh", 46, "A Christmas Carol", "MARLEY was dead"),
+    ("dickens", "fresh", 653, "The Chimes", "There are not many people"),
+    ("dickens", "fresh", 678, "The Cricket on the Hearth", "The kettle began it!"),
+    ("dickens", "fresh", 676, "The Battle of Life", "ONCE upon a time, it matters"),
+    ("dickens", "fresh", 644, "The Haunted Man", "Everybody said so."),
+    ("doyle", "fresh", 9504, "Micah Clarke", "It may be, my dear grandchildren"),
+    ("doyle", "fresh", 11413, "The Refugees", "It was the sort of window"),
+    ("doyle", "fresh", 10581, "Uncle Bernac", "I dare say that I had already"),
+    ("doyle", "fresh", 7964, "The Mystery of Cloomber", "I, John Fothergill West"),
+    ("doyle", "fresh", 8394, "The Doings of Raffles Haw", "“I'm afraid that he won't come"),
+    ("doyle", "fresh", 356, "Beyond the City", "\"If you please, mum,\""),
+    ("doyle", "fresh", 355, "The Parasite", "March 24."),
+    ("doyle", "fresh", 11656, "The Great Shadow", "It is strange to me, Jock Calder"),
+    ("doyle", "fresh", 423, "Round the Red Lamp", "My first interview with Dr. James"),
+    ("doyle", "fresh", 294, "The Captain of the Polestar", "September 11th.--Lat."),
 ]
 
 # Only the opening part of each extra book is needed, so only that is stored.
@@ -60,10 +81,29 @@ EXTRA_BOOKS = {number for _, split, number, _, _ in BOOKS if split == "extra"}
 EXTRA_CHARS = 250_000
 
 # Text after these markers is an editor's footnote or a printer's note.
-END_MARKERS = {786: "FOOTNOTES", 1342: "CHISWICK PRESS", 121: "A NOTE ON THE TEXT"}
+END_MARKERS = {786: "FOOTNOTES", 1342: "CHISWICK PRESS", 121: "A NOTE ON THE TEXT",
+               564: "APPENDIX: FRAGMENT", 9504: "\nAPPENDIX", 11413: "NOTE ON THE HUGUENOTS",
+               11656: "THE CRIME OF THE BRIGADIER.", 8394: "End of Project Gutenberg"}
 
 # These books put each chapter title in its own paragraph.
-SEPARATE_TITLES = {139, 1023}
+SEPARATE_TITLES = {139, 1023, 967, 968, 11413, 10581, 11656}
+
+# Fresh test books are stored as excerpts spread evenly over the whole book.
+FRESH_BOOKS = {number for _, split, number, _, _ in BOOKS if split == "fresh"}
+FRESH_EXCERPTS = 10
+EXCERPT_CHARS = 8_000
+# Stories left out of a collection: the first was reused in The Mystery of
+# Cloomber, and the second imitates other writers, Dickens among them.
+SKIPPED_PARTS = {294: [("THE MAN FROM ARCHANGEL.", "THAT LITTLE SQUARE BOX."),
+                       ("CYPRIAN OVERBECK WELLS--", "JOHN BARRINGTON COWLES.")]}
+
+
+def excerpts(text, count=FRESH_EXCERPTS, size=EXCERPT_CHARS):
+    """Cut `count` evenly spaced excerpts and separate them with blank lines."""
+    stride = len(text) // count
+    if stride < size:
+        raise ValueError("The book is too short for this many excerpts")
+    return "\n\n".join(text[i * stride:i * stride + size].strip() for i in range(count)) + "\n"
 
 
 def book_path(author, split, title):
@@ -141,6 +181,15 @@ def clean_book(raw, number, first_words):
     if number in EXTRA_BOOKS:
         body = re.sub(r"\n\s*\[(?:\d+|\*)[^\]]*\][^\n]*(?:\n[^\n]+)*", "", body)
         body = re.sub(r"\[\d+\]", "", body)
+    if number in FRESH_BOOKS:
+        for start, end in SKIPPED_PARTS.get(number, []):
+            body = body[:body.index(start)] + body[body.index(end):]
+        body = re.sub(r"\[Footnote[^\]]*\]|\[\d+\]|\{(?:\?|sic)\}", "", body)
+        body = re.sub(r"\(Note [A-L]\W*Appendix\.?\)", "", body)
+        body = re.sub(r"</?i>", "", body)
+    if number == 9504:
+        body = re.sub(r"\n(?:\(1\)|1\.) [^\n]*(?:\n[^\n]+)*", "", body)
+        body = body.replace("(1)", "")
     # Layout markup found in one edition.
     body = re.sub(r"/\*\s*(?:NIND|RIGHT)?|\*/", "", body)
 
@@ -156,7 +205,11 @@ def clean_book(raw, number, first_words):
         if number in EXTRA_BOOKS and len(paragraph) < 150 and re.match(
                 r"(LETTER\b|[IVXL]+$|Book the )", paragraph):
             continue
-        if is_heading(paragraph):
+        heading = is_heading(paragraph)
+        if number in FRESH_BOOKS and len(paragraph) < 150 and re.match(
+                r"(CHAPTER [A-Z-]+$|Chapter the Last$|STAVE [IVX]+|Part the \w+$|[IVXL]+$)", paragraph):
+            heading = True
+        if heading:
             skip_title = number in SEPARATE_TITLES and paragraph.startswith("CHAPTER")
             continue
         # One heading is glued to the paragraph after it.
@@ -167,6 +220,8 @@ def clean_book(raw, number, first_words):
     text = "\n".join(paragraphs) + "\n"
     if number in EXTRA_BOOKS and len(text) > EXTRA_CHARS:
         text = text[:text.rindex("\n", 0, EXTRA_CHARS) + 1]
+    if number in FRESH_BOOKS:
+        return excerpts(text)
     return text
 
 

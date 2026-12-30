@@ -17,7 +17,7 @@ A small educational model that guesses whether an English passage was written by
 
 It contains three tiny GPT-style language models, one trained on each author. The model that finds the passage least surprising (the lowest next-token loss) names the author. About four passages in five are attributed correctly when the passage really comes from one of these three authors.
 
-The training code, the cleaned texts, and the step-by-step experiments behind this model are in the [Tokenisation repository on GitHub](https://github.com/Kassandra1991/Tokenisation).
+The training code, the cleaned texts, and the step-by-step experiments behind this model are in the [Transformers repository on GitHub](https://github.com/Kassandra1991/Transformers).
 
 ## Intended use
 

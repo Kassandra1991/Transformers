@@ -1,4 +1,4 @@
-# Tokenisation
+# Transformers
 
 This project teaches tokenization step by step in Python. It has three tiny hand-written tokenizers: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them uses an outside tokenizer library. Then the byte-level tokenizer feeds a tiny next-token prediction model in PyTorch. The same model is then trained on a whole book to show what overfitting looks like. After that comes one hand-written self-attention head, then a small GPT-style transformer. Then three such transformers guess the author of a passage, a small correction to their scores is tried, they are retrained on a wider mix of books, both versions are compared on fresh books, and the last step publishes the detector on [Hugging Face](https://huggingface.co/KassandraToon/classic-author-detector).
 

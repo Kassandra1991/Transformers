@@ -35,7 +35,7 @@ class ReleaseFilesTests(unittest.TestCase):
         card = (RELEASE / "README.md").read_text(encoding="utf-8")
         self.assertIn("license: mit\n", card)
         self.assertIn("MIT License", (RELEASE / "LICENSE").read_text(encoding="utf-8"))
-        self.assertIn("https://github.com/Kassandra1991/Tokenisation", card)
+        self.assertIn("https://github.com/Kassandra1991/Transformers", card)
         self.assertIn("https://huggingface.co/KassandraToon/classic-author-detector", (ROOT / "README.md").read_text(encoding="utf-8"))
 
     def test_inference_imports_nothing_from_this_repo(self):

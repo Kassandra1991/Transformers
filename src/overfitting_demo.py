@@ -77,6 +77,15 @@ def run_experiment(vocab_size, train_ids, val_ids, steps=TRAINING_STEPS,
                    report_every=REPORT_EVERY, batch_size=BATCH_SIZE,
                    learning_rate=LEARNING_RATE):
     """Train a fresh model and record train and validation loss."""
+    _, history = train_model(vocab_size, train_ids, val_ids, steps,
+                             report_every, batch_size, learning_rate)
+    return history
+
+
+def train_model(vocab_size, train_ids, val_ids, steps=TRAINING_STEPS,
+                report_every=REPORT_EVERY, batch_size=BATCH_SIZE,
+                learning_rate=LEARNING_RATE):
+    """Same as run_experiment, but also return the trained model."""
     train_inputs, train_targets = make_examples(train_ids)
     val_inputs, val_targets = fixed_sample(*make_examples(val_ids))
     check_inputs, check_targets = fixed_sample(train_inputs, train_targets)
@@ -103,7 +112,7 @@ def run_experiment(vocab_size, train_ids, val_ids, steps=TRAINING_STEPS,
         loss.backward()
         optimizer.step()
 
-    return history
+    return model, history
 
 
 def print_history(title, num_tokens, history):

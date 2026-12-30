@@ -1,6 +1,6 @@
 # Tokenisation
 
-This project teaches tokenization step by step in Python. It has three tiny hand-written tokenizers: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them uses an outside tokenizer library. Then the byte-level tokenizer feeds a tiny next-token prediction model in PyTorch. The last step trains that same model on a whole book and shows what overfitting looks like.
+This project teaches tokenization step by step in Python. It has three tiny hand-written tokenizers: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them uses an outside tokenizer library. Then the byte-level tokenizer feeds a tiny next-token prediction model in PyTorch. The same model is then trained on a whole book to show what overfitting looks like. The last step adds one hand-written self-attention head.
 
 ## Current design decisions
 
@@ -11,10 +11,11 @@ This project teaches tokenization step by step in Python. It has three tiny hand
 - BPE starts from characters and learns frequent pairs. The training run uses a small fixed number of merges, 12, so the demo stays readable.
 - An unseen word in BPE is split into known pieces. It does not become one `<UNK>` token when its characters were seen in training.
 - Bytes cover every text, while characters from the training text do not. Byte-level BPE starts from the 256 bytes, so an unseen character becomes bytes and can be decoded back. Character-level BPE turns that same unseen character into `<UNK>`.
-- The next-token model is only an embedding table and one linear layer. It looks at the last 4 tokens and predicts the next one. This is enough to show how token ids become learned numbers before we add a transformer.
+- The next-token model is only an embedding table and one linear layer. It looks at the last 4 tokens and predicts the next one. This is enough to show how token ids become learned numbers before we add attention.
 - In step 5 the model reuses the byte-level BPE tokenizer with the same 8 merges and trains on the CPU with a fixed seed, so the demo runs in seconds and gives the same output each time on the same machine.
 - The tiny training text in step 5 is only for learning. The model mostly memorizes it.
 - In step 6 a whole book is cut into a train part and a validation part before any training. The tokenizer and the model learn only from the train part, and the validation part shows whether the model is overfitting.
+- In step 7 one hand-written causal self-attention head looks at up to 32 tokens. A causal mask hides future tokens, and positional embeddings tell the model the order of tokens. It is compared with the previous model on the same validation tokens.
 
 ## Step 1: words from one sentence
 
@@ -166,7 +167,7 @@ A token id is only a label. Id `258` says nothing about how the token `in` is us
 
 ### Design choices
 
-- **Embedding plus a linear layer.** Two learned layers are easy to follow. There is no transformer yet.
+- **Embedding plus a linear layer.** Two learned layers are easy to follow. This step has no attention yet.
 - **A context of 4 tokens.** One previous token is often too little to guess the next one. Four tokens let the model learn short phrases.
 - **8 numbers per embedding.** The whole vector fits on one line, so you can compare it before and after training.
 - **The same tokenizer as step 4.** It keeps its 8 merges and its vocabulary of 264 tokens.
@@ -237,7 +238,7 @@ The book was written in the 1850s. It reflects the opinions and language of its 
 
 ### Limit of this step
 
-The model still sees only 4 tokens and has one linear layer, so its loss stays fairly high even with the whole book. A transformer, which can look further back, is a later step.
+The model still sees only 4 tokens and has one linear layer, so its loss stays fairly high even with the whole book. Step 7 tries attention, which can look further back.
 
 ## How to run the overfitting demo
 
@@ -254,6 +255,69 @@ Use the same `.venv` as in step 5. The demo takes a few seconds.
 ```
 
 The tests check the faster tokenizer, the split, that the tokenizer learns only from the train part, and that training on very little text overfits.
+
+## Step 7: one self-attention head
+
+The model in steps 5 and 6 always looks at exactly 4 previous tokens and joins their vectors side by side. The model in `src/attention_model.py` looks at up to 32 tokens and learns how much attention to give each one. It uses the same book, tokenizer, and split as step 6.
+
+### How attention works
+
+Each token's vector is turned into three new vectors:
+
+- **Query:** what this token is looking for.
+- **Key:** what this token offers to others.
+- **Value:** the information this token passes on.
+
+1. Every query is compared with every key. A better match gives a higher score.
+2. The **causal mask** sets the scores of all future tokens to minus infinity. A token that is predicting the next one must not see the answer.
+3. **Softmax** turns each row of scores into weights that add up to 1. Masked tokens get a weight of exactly 0.
+4. The result is a mix of the values, using those weights.
+
+In the demo's table, each row is the token that is looking and each column is a token it looks at. Dots in the upper right are masked future tokens.
+
+### Design choices
+
+- **One hand-written head.** Query, key, value, mask, and softmax are written out in plain PyTorch so every step is visible.
+- **Positional embeddings.** Attention on its own cannot tell the order of tokens. The model adds a learned vector for each position to the token's vector.
+- **A context of 32 tokens.** This is eight times longer than before and still fast on a CPU. During training, every position in a window makes its own prediction.
+- **64 numbers per embedding.** Attention needs more room than 8 numbers to compare tokens.
+- **A residual connection.** The token's own vector is added to the attention result, so the model keeps the current token in view.
+- **No other transformer parts.** There is one head and one layer, without a feed-forward block or layer normalization.
+- **3,000 steps.** Each step uses 32 windows, which is 1,024 predictions, with the AdamW optimizer and a learning rate of 0.005.
+
+### How the comparison is kept fair
+
+Every model predicts the same 5,000 validation tokens. Each one sees only the tokens just before the target: 4 for the previous model and 32 for attention. This number can differ a little from the training table, because the table also counts predictions near the start of a window, where less context is available.
+
+The demo compares three models:
+
+- The previous model exactly as trained in step 6.
+- The previous model with the same embedding size and the same training budget as the attention model.
+- The attention model.
+
+The second row matters. Beating the small model from step 6 could come only from bigger embeddings and longer training.
+
+### What to expect
+
+In our run the attention head clearly beat the small model from step 6. Against the previous model with the same embedding size and budget, the two were close, and the previous model was slightly ahead. The attention head used about half as many learned numbers.
+
+One attention head is only the first building block of a transformer. Real transformers stack many heads and layers with feed-forward blocks. The generated sample from this model has some real words but little sense.
+
+## How to run the attention demo
+
+Use the same `.venv` as in step 5. The demo takes well under a minute on a typical laptop.
+
+```bash
+.venv/bin/python src/attention_model.py
+```
+
+## How to run the attention tests
+
+```bash
+.venv/bin/python -m unittest tests/test_attention_model.py
+```
+
+The tests check the mask, that weights add up to 1, that changing future tokens does not affect earlier predictions, that targets are shifted, that the comparison uses the same targets, and that training lowers the loss.
 
 ## How to run all tests
 

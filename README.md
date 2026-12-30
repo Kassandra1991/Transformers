@@ -1,6 +1,6 @@
 # Tokenisation
 
-This project teaches tokenization step by step in Python. It has three tiny hand-written tokenizers: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them uses an outside tokenizer library. Then the byte-level tokenizer feeds a tiny next-token prediction model in PyTorch. The same model is then trained on a whole book to show what overfitting looks like. The last step adds one hand-written self-attention head.
+This project teaches tokenization step by step in Python. It has three tiny hand-written tokenizers: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them uses an outside tokenizer library. Then the byte-level tokenizer feeds a tiny next-token prediction model in PyTorch. The same model is then trained on a whole book to show what overfitting looks like. After that comes one hand-written self-attention head, and the last step builds a small GPT-style transformer from it.
 
 ## Current design decisions
 
@@ -16,6 +16,7 @@ This project teaches tokenization step by step in Python. It has three tiny hand
 - The tiny training text in step 5 is only for learning. The model mostly memorizes it.
 - In step 6 a whole book is cut into a train part and a validation part before any training. The tokenizer and the model learn only from the train part, and the validation part shows whether the model is overfitting.
 - In step 7 one hand-written causal self-attention head looks at up to 32 tokens. A causal mask hides future tokens, and positional embeddings tell the model the order of tokens. It is compared with the previous model on the same validation tokens.
+- In step 8 a small GPT-style transformer stacks 3 blocks, each with 4 attention heads, a feed-forward network, residual connections, and layer normalization. It keeps the data and training budget of step 7 so the comparison stays fair.
 
 ## Step 1: words from one sentence
 
@@ -318,6 +319,55 @@ Use the same `.venv` as in step 5. The demo takes well under a minute on a typic
 ```
 
 The tests check the mask, that weights add up to 1, that changing future tokens does not affect earlier predictions, that targets are shifted, that the comparison uses the same targets, and that training lowers the loss.
+
+## Step 8: a small GPT-style transformer
+
+One attention head was about as good as the fixed-window model. The model in `src/gpt_model.py` adds the other parts of a transformer. It uses the same book, tokenizer, and split as steps 6 and 7.
+
+### What is inside one block
+
+- **Multi-head attention.** Four smaller copies of the head from step 7 work side by side. Each can learn to look for something different. Their outputs are joined and mixed by one linear layer.
+- **Feed-forward network.** A small two-layer network that processes each token separately. Attention moves information between tokens, and this network works on what each token collected.
+- **Residual connections.** Each part adds its result to its input. The original information is kept, which makes a deeper stack easier to train.
+- **Layer normalization.** Before each part, the numbers in every token's vector are brought to a similar scale. This keeps training steady.
+
+The full model is: token and position embeddings, 3 blocks in a row, a final layer normalization, and a linear output layer.
+
+### Design choices
+
+- **Reuse the head from step 7.** Each of the 4 heads is the same `CausalSelfAttention` class with a shorter output of 16 numbers. Running heads one by one is easier to read than the faster batched version used in real libraries.
+- **3 blocks and 4 heads.** This is enough to show the benefit of a transformer while the demo still finishes in about a minute on a laptop CPU.
+- **The same context and embedding size as step 7.** The model sees 32 tokens and uses 64 numbers per token.
+- **Layer normalization before each part.** This is the common modern layout. The feed-forward network widens each vector four times and uses the GELU activation.
+- **The same training loop as step 7.** 3,000 steps, 1,024 predictions per step, AdamW, and a learning rate of 0.005. There is no dropout and no learning-rate schedule.
+- **The same way of generating text.** Every sample is drawn from the model's full probabilities, as in the earlier steps.
+
+### Comparison
+
+All four models predict the same 5,000 validation tokens used in step 7. The last three get the same embedding size and training budget.
+
+In our run the small GPT reached a validation loss of about 2.97, compared with about 3.43 for the fixed-window model and 3.44 for one attention head. The GPT also has more learned numbers, about 218,000 against 164,000 and 80,000, so part of the gain may come from its size.
+
+### Limits
+
+- The gap between train and validation loss grows during training. The model is starting to overfit this one book.
+- The generated text has more real words and short phrases than before, but it still has little meaning. The model is tiny and has read only one book.
+
+## How to run the GPT demo
+
+Use the same `.venv` as in step 5. The demo also retrains the earlier models for the comparison.
+
+```bash
+.venv/bin/python src/gpt_model.py
+```
+
+## How to run the GPT tests
+
+```bash
+.venv/bin/python -m unittest tests/test_gpt_model.py
+```
+
+The tests check the shapes, the stack of blocks, that every head hides future tokens, the residual connections, that future tokens do not affect earlier predictions, that training lowers the loss, and generation.
 
 ## How to run all tests
 

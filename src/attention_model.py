@@ -31,11 +31,13 @@ SAMPLE_LENGTH = 80
 class CausalSelfAttention(nn.Module):
     """One attention head. Each token may look only at itself and earlier tokens."""
 
-    def __init__(self, embedding_size, context_size):
+    def __init__(self, embedding_size, context_size, head_size=None):
         super().__init__()
-        self.query = nn.Linear(embedding_size, embedding_size, bias=False)
-        self.key = nn.Linear(embedding_size, embedding_size, bias=False)
-        self.value = nn.Linear(embedding_size, embedding_size, bias=False)
+        # Step 8 uses several smaller heads. By default the size is unchanged.
+        head_size = head_size or embedding_size
+        self.query = nn.Linear(embedding_size, head_size, bias=False)
+        self.key = nn.Linear(embedding_size, head_size, bias=False)
+        self.value = nn.Linear(embedding_size, head_size, bias=False)
         # Row i, column j is True when token i is allowed to see token j.
         self.register_buffer("mask", causal_mask(context_size))
 

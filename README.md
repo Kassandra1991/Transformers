@@ -1,6 +1,6 @@
 # Tokenisation
 
-This project teaches tokenization step by step in Python. It has three tiny hand-written tokenizers: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them uses an outside tokenizer library. The last step uses the byte-level tokenizer to train a tiny next-token prediction model in PyTorch.
+This project teaches tokenization step by step in Python. It has three tiny hand-written tokenizers: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them uses an outside tokenizer library. Then the byte-level tokenizer feeds a tiny next-token prediction model in PyTorch. The last step trains that same model on a whole book and shows what overfitting looks like.
 
 ## Current design decisions
 
@@ -12,8 +12,9 @@ This project teaches tokenization step by step in Python. It has three tiny hand
 - An unseen word in BPE is split into known pieces. It does not become one `<UNK>` token when its characters were seen in training.
 - Bytes cover every text, while characters from the training text do not. Byte-level BPE starts from the 256 bytes, so an unseen character becomes bytes and can be decoded back. Character-level BPE turns that same unseen character into `<UNK>`.
 - The next-token model is only an embedding table and one linear layer. It looks at the last 4 tokens and predicts the next one. This is enough to show how token ids become learned numbers before we add a transformer.
-- The model reuses the byte-level BPE tokenizer with the same 8 merges and trains on the CPU with a fixed seed, so the demo runs in seconds and gives the same output each time on the same machine.
-- The tiny training text is only for learning. The model mostly memorizes it.
+- In step 5 the model reuses the byte-level BPE tokenizer with the same 8 merges and trains on the CPU with a fixed seed, so the demo runs in seconds and gives the same output each time on the same machine.
+- The tiny training text in step 5 is only for learning. The model mostly memorizes it.
+- In step 6 a whole book is cut into a train part and a validation part before any training. The tokenizer and the model learn only from the train part, and the validation part shows whether the model is overfitting.
 
 ## Step 1: words from one sentence
 
@@ -200,10 +201,64 @@ Then run the demo:
 
 The tests check the shapes, the shifted targets, that training lowers the loss and changes an embedding, and that generation is repeatable.
 
-To run all tests in the project:
+## Step 6: a whole book and overfitting
+
+In step 5 the loss was measured on the same text the model learned from. That cannot tell learning apart from memorizing. This step, in `src/overfitting_demo.py`, keeps part of a book aside for checking.
+
+### The book
+
+`data/childs_history_of_england.txt` is *A Child's History of England* by Charles Dickens. The source is [Project Gutenberg eBook #699](https://www.gutenberg.org/ebooks/699), produced by David Price. The work is in the public domain. The Project Gutenberg header and footer were removed. The text has about 907,000 characters, or about 163,000 words.
+
+The book was written in the 1850s. It reflects the opinions and language of its time and contains historical errors, so it is used here only as sample text.
+
+### What the demo does
+
+1. It cuts the book into two contiguous parts: the first 90% for training and the last 10% for validation.
+2. It trains the byte-level BPE tokenizer on the train part only.
+3. It trains the model from step 5 twice with the same settings: once on a tiny slice of the train part and once on the whole train part.
+4. Every 100 steps it prints the train loss, the validation loss, and the gap between them.
+
+### How to read the result
+
+- **Tiny slice.** At first both losses fall. Soon the validation loss starts to rise while the train loss keeps falling. The model is memorizing the slice and getting worse on new text. This is called overfitting.
+- **Whole train part.** Both losses fall together and the gap stays small. The patterns the model learns also work on text it has not seen.
+
+### Design choices
+
+- **Split before training.** The validation part is set aside first. If the tokenizer had seen it, information about the held-out text would leak into the vocabulary.
+- **One contiguous cut at a paragraph break.** Neighbouring windows overlap. Shuffling them before the split would put nearly the same examples in both parts.
+- **A faster BPE tokenizer.** `src/fast_bpe_tokenizer.py` extends the tokenizer from step 4. It cuts text into short chunks, such as ` king`, and processes each different chunk once, weighted by how often it occurs. Merges stay inside a chunk, so a token never spans two words. The original tokenizer is unchanged.
+- **256 merges.** This gives a vocabulary of 512 tokens. Common words become single tokens, and training stays fast.
+- **The same model as step 5.** It is still an embedding table and one linear layer with a context of 4 tokens. Only the amount of text changes between the two runs.
+- **Shared tokenizer and validation part.** Both runs use the same vocabulary and the same validation text, so their losses can be compared.
+- **A tiny slice of 4,000 characters.** It starts at the first chapter, after the table of contents. This size shows both the early improvement and the later overfitting.
+- **Mini-batches.** Each of the 800 steps learns from 256 random train examples with a learning rate of 0.005. Using all examples in every step would be much slower.
+- **Loss on a fixed sample.** Each loss is measured on at most 5,000 evenly spaced examples. The same examples are used every time.
+
+### Limit of this step
+
+The model still sees only 4 tokens and has one linear layer, so its loss stays fairly high even with the whole book. A transformer, which can look further back, is a later step.
+
+## How to run the overfitting demo
+
+Use the same `.venv` as in step 5. The demo takes a few seconds.
+
+```bash
+.venv/bin/python src/overfitting_demo.py
+```
+
+## How to run the overfitting tests
+
+```bash
+.venv/bin/python -m unittest tests/test_overfitting_demo.py
+```
+
+The tests check the faster tokenizer, the split, that the tokenizer learns only from the train part, and that training on very little text overfits.
+
+## How to run all tests
 
 ```bash
 .venv/bin/python -m unittest discover -s tests
 ```
 
-If PyTorch is not installed, the next-token tests are skipped and the tokenizer tests still run.
+If PyTorch is not installed, the tests that need it are skipped and the tokenizer tests still run.

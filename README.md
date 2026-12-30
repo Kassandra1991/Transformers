@@ -1,6 +1,6 @@
 # Tokenisation
 
-This project teaches tokenization step by step in Python. It has three tiny hand-written tokenizers: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them uses an outside tokenizer library. Then the byte-level tokenizer feeds a tiny next-token prediction model in PyTorch. The same model is then trained on a whole book to show what overfitting looks like. After that comes one hand-written self-attention head, then a small GPT-style transformer. Then three such transformers guess the author of a passage, a small correction to their scores is tried, they are retrained on a wider mix of books, and the last step compares both versions on fresh books.
+This project teaches tokenization step by step in Python. It has three tiny hand-written tokenizers: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them uses an outside tokenizer library. Then the byte-level tokenizer feeds a tiny next-token prediction model in PyTorch. The same model is then trained on a whole book to show what overfitting looks like. After that comes one hand-written self-attention head, then a small GPT-style transformer. Then three such transformers guess the author of a passage, a small correction to their scores is tried, they are retrained on a wider mix of books, both versions are compared on fresh books, and the last step publishes the detector on [Hugging Face](https://huggingface.co/KassandraToon/classic-author-detector).
 
 ## Current design decisions
 
@@ -21,6 +21,7 @@ This project teaches tokenization step by step in Python. It has three tiny hand
 - In step 10 a per-model loss correction is fitted on one extra book per author. It is kept only if it helps on those books, and the test books are used once to measure it.
 - In step 11 the same amount of training text is spread over more books per author. The test books stay the same, and the new models are saved apart from the old ones.
 - In step 12 the two detectors are compared on 20 fresh books with a success criterion fixed in advance. Each book counts as one observation.
+- In step 13 the detector from steps 9 and 10 is packaged in a self-contained folder for Hugging Face. The generated weights stay out of Git.
 
 ## Step 1: words from one sentence
 
@@ -739,6 +740,34 @@ The models from steps 9 and 11 must exist. The test takes under ten seconds.
 ```
 
 The tests check that the books and the criterion are the ones fixed in advance, that the books do not overlap earlier ones, that the permutation test is right, and that only the configured comparison decides.
+
+## Step 13: packaging the detector for Hugging Face
+
+`release/classic-author-detector` holds everything another person needs to run the detector kept in step 12: the weights, the tokenizer, the calibration, one inference script, and a model card (`README.md`) that explains what the model is for and how well it works.
+
+### Design choices
+
+- **safetensors.** This format stores only numbers, so loading it cannot run hidden code. The three models share one file, and each weight name starts with the author's name.
+- **One standalone script.** `inference.py` repeats the small amount of code needed for prediction, so the folder works without the rest of this repository.
+- **Checked on export.** `src/export_release.py` compares the exported detector with the original on 130 passages and stops if they differ.
+- **Generated files stay local.** Git ignores the weights, config, tokenizer, and calibration in the release folder. The export script recreates them from `checkpoints/author_detector`.
+- **Nothing is uploaded by the script.** It only writes local files.
+- **Published release.** The detector is public at [KassandraToon/classic-author-detector](https://huggingface.co/KassandraToon/classic-author-detector) under the MIT license, which is stored in `release/classic-author-detector/LICENSE`. The model card there links back to this repository.
+
+## How to export the release
+
+```bash
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python src/export_release.py
+head -n 6 data/authors/test/austen/pride_and_prejudice.txt > /tmp/passage.txt
+.venv/bin/python release/classic-author-detector/inference.py --file /tmp/passage.txt
+```
+
+## How to run the export tests
+
+```bash
+.venv/bin/python -m unittest tests/test_export_release.py
+```
 
 ## How to run all tests
 

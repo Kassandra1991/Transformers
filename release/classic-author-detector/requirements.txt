@@ -1,0 +1,4 @@
+torch>=2.2
+safetensors>=0.4
+# Optional for PyTorch, but avoids a startup warning.
+numpy>=1.26

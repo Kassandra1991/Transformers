@@ -1,6 +1,6 @@
 # Transformers
 
-This project teaches tokenization step by step in Python. It has three tiny hand-written tokenizers: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them uses an outside tokenizer library. Then the byte-level tokenizer feeds a tiny next-token prediction model in PyTorch. The same model is then trained on a whole book to show what overfitting looks like. After that comes one hand-written self-attention head, then a small GPT-style transformer. Then three such transformers guess the author of a passage, a small correction to their scores is tried, they are retrained on a wider mix of books, both versions are compared on fresh books, and the last step publishes the detector on [Hugging Face](https://huggingface.co/KassandraToon/classic-author-detector).
+This project teaches tokenization step by step in Python. It has three tiny hand-written tokenizers: a word tokenizer, a character-level BPE tokenizer, and a byte-level BPE tokenizer. None of them uses an outside tokenizer library. Then the byte-level tokenizer feeds a tiny next-token prediction model in PyTorch. The same model is then trained on a whole book to show what overfitting looks like. After that comes one hand-written self-attention head, then a small GPT-style transformer. Then three such transformers guess the author of a passage, a small correction to their scores is tried, they are retrained on a wider mix of books, both versions are compared on fresh books, the kept detector is published on [Hugging Face](https://huggingface.co/KassandraToon/classic-author-detector), and overlapping scoring windows are tried on that published detector.
 
 ## Current design decisions
 
@@ -22,6 +22,7 @@ This project teaches tokenization step by step in Python. It has three tiny hand
 - In step 11 the same amount of training text is spread over more books per author. The test books stay the same, and the new models are saved apart from the old ones.
 - In step 12 the two detectors are compared on 20 fresh books with a success criterion fixed in advance. Each book counts as one observation.
 - In step 13 the detector from steps 9 and 10 is packaged in a self-contained folder for Hugging Face. The generated weights stay out of Git.
+- In step 14 the published detector is scored again with overlapping windows. The models are not retrained. The current non-overlapping score stays the default.
 
 ## Step 1: words from one sentence
 
@@ -455,7 +456,7 @@ python3 src/author_corpus.py
 .venv/bin/python -m unittest tests/test_author_detector.py
 ```
 
-The tests check cleaning, normalization, separate test books, equal data, scoring, the baseline, the metrics, saving and loading, and the prediction command. They use tiny models and do not need the saved checkpoints.
+The tests check cleaning, normalization, separate test books, equal data, scoring, the baseline, the metrics, saving and loading, and the prediction command. They also check that the default score still uses the current windows, and that overlapping windows see the text just before the old window. They use tiny models and do not need the saved checkpoints.
 
 ## Step 10: a loss correction for each model
 
@@ -768,6 +769,91 @@ head -n 6 data/authors/test/austen/pride_and_prejudice.txt > /tmp/passage.txt
 ```bash
 .venv/bin/python -m unittest tests/test_export_release.py
 ```
+
+## Step 14: overlapping scoring windows
+
+Imagine reading a book through a small window that can show only 32 tokens. The published detector slides that window forward by a whole window each time. When a new window starts, the first tokens in it are scored almost alone. The words just before the window are hidden, even though the model is allowed to look at 32 tokens.
+
+This step tries a smaller step. The window still shows 32 tokens, but it moves only 16 tokens at a time. A token that used to sit at the start of a new window is now scored with the 16 tokens just before that window. Each token is still scored once. The three models, the tokenizer, and the correction stay as they were. Nothing is retrained.
+
+### Design choices
+
+- **The current score stays.** `predict` still uses the published non-overlapping windows unless you ask for `--overlap`. Older results stay reproducible.
+- **Step of 16 tokens.** Half the context is a usual sliding-window step. It was chosen before any fresh book was scored with overlapping windows.
+- **Same books as the last detector test.** The 20 fresh books from step 12 are used again. Each book counts as one observation.
+- **Same kind of rule as step 12.** Keep overlapping windows only if the published detector, with its correction, gains at least 2 percentage points per book on average, and a book-level sign-flip test gives p < 0.05. Otherwise keep the current windows.
+- **The published detector only.** The comparison is the current published detector with the current windows against the same detector with overlapping windows.
+
+### Results from our run
+
+| Mean accuracy | Current windows | Overlapping windows |
+| --- | --- | --- |
+| All 20 books | 78.85% | 79.00% |
+| Dickens | 83.1% | 82.8% |
+| Doyle | 74.6% | 75.2% |
+
+| Comparison | Mean change | Overlap better | Overlap worse | Tied | p |
+| --- | --- | --- | --- | --- | --- |
+| Published detector (decides) | +0.15 points | 8 | 7 | 5 | 0.835 |
+
+**The criterion is not met, so the current windows stay the default.** Overlapping windows help a token see more of the text just before it, but on these books that extra context barely changes the author guesses.
+
+| Book | Author | Current | Overlap |
+| --- | --- | --- | --- |
+| Nicholas Nickleby | Dickens | 75% | 74% |
+| The Old Curiosity Shop | Dickens | 83% | 83% |
+| Barnaby Rudge | Dickens | 81% | 79% |
+| Martin Chuzzlewit | Dickens | 76% | 78% |
+| The Mystery of Edwin Drood | Dickens | 85% | 80% |
+| A Christmas Carol | Dickens | 88% | 88% |
+| The Chimes | Dickens | 95% | 95% |
+| The Cricket on the Hearth | Dickens | 82% | 83% |
+| The Battle of Life | Dickens | 84% | 82% |
+| The Haunted Man | Dickens | 82% | 86% |
+| Micah Clarke | Doyle | 88% | 91% |
+| The Refugees | Doyle | 88% | 88% |
+| Uncle Bernac | Doyle | 83% | 82% |
+| The Mystery of Cloomber | Doyle | 66% | 68% |
+| The Doings of Raffles Haw | Doyle | 73% | 74% |
+| Beyond the City | Doyle | 59% | 57% |
+| The Parasite | Doyle | 71% | 74% |
+| The Great Shadow | Doyle | 79% | 78% |
+| Round the Red Lamp | Doyle | 79% | 79% |
+| The Captain of the Polestar | Doyle | 60% | 61% |
+
+These observations were made after seeing the results:
+
+- The gain is 3 more correct passages out of 2,000. Five books did not change at all.
+- Dickens lost a little and Doyle gained a little. The change is not a clear win for either author.
+- These 20 books had already been used in step 12. They can still compare two scoring methods that were fixed before this look, but a later change chosen because of these numbers would need new books.
+
+### Limits
+
+- A step of 16 still leaves some tokens with less than a full 32 tokens of earlier text. A step of 1 would give every token the longest context the model allows, and would also be slower.
+- The correction was fitted with the current windows. It was left unchanged so that only the windows differ.
+- The published Hugging Face script still scores with the current windows.
+
+## How to run the overlapping-window test
+
+The published models from steps 9 and 10 must exist. The test takes about ten seconds.
+
+```bash
+.venv/bin/python src/author_overlap_test.py
+```
+
+To score one passage with overlapping windows, while the default stays the current windows:
+
+```bash
+.venv/bin/python src/author_detector.py predict --overlap --file passage.txt
+```
+
+## How to run the overlapping-window tests
+
+```bash
+.venv/bin/python -m unittest tests/test_author_overlap_test.py
+```
+
+The tests check that the window step and the criterion are the ones fixed in advance, that overlapping windows see the text just before the old window, that each token is still scored once, and that only the fixed criterion decides.
 
 ## How to run all tests
 

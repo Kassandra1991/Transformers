@@ -43,6 +43,9 @@ TRAINING_STEPS = 2000
 PASSAGE_TOKENS = 200
 PASSAGES_PER_BOOK = 100
 MIN_TOKENS = 20
+# Half of the 32-token context. Fixed before any fresh book was scored
+# with overlapping windows.
+WINDOW_STEP = CONTEXT_SIZE // 2
 
 
 # ---------- data ----------
@@ -99,23 +102,75 @@ def train_author_model(vocab_size, ids, steps=TRAINING_STEPS, seed=SEED, **sizes
 
 # ---------- scoring ----------
 
-def passage_losses(model, passages):
+def overlap_stride(context_size):
+    """How far the scoring window moves when windows overlap.
+
+    Half the context, so a token that starts a new non-overlapping window
+    is later scored with the text just before that window.
+    """
+    return max(1, context_size // 2)
+
+
+def scoring_windows(length, size, stride):
+    """Yield (start, input_end, first_new_target) for each scoring window.
+
+    `input_end` is exclusive and matches the current non-overlapping cut:
+    inputs are ids[start:input_end] and they predict ids[start+1:input_end+1].
+    With a stride smaller than `size`, each later window scores only the
+    tokens that the earlier windows have not already scored, so every token
+    after the first is scored once.
+    """
+    if stride < 1 or stride > size:
+        raise ValueError(f"The window step must be between 1 and {size}.")
+    scored = 0
+    start = 0
+    while True:
+        input_end = min(start + size, length - 1)
+        first_new = max(start + 1, scored + 1)
+        if first_new <= input_end:
+            yield start, input_end, first_new
+            scored = input_end
+        if start + size >= length - 1:
+            break
+        start += stride
+        if start >= length - 1:
+            break
+
+
+def context_for_target(length, size, stride, target):
+    """Return (start, target) of the tokens the model sees when scoring `target`.
+
+    `target` is an index in the passage. The model sees ids[start:target]
+    and predicts ids[target].
+    """
+    for start, input_end, first_new in scoring_windows(length, size, stride):
+        if first_new <= target <= input_end:
+            return start, target
+    raise ValueError(f"Token {target} is not scored in a passage of {length} tokens.")
+
+
+def passage_losses(model, passages, stride=None):
     """Average loss per predicted token for each passage.
 
-    All passages must have the same length. A passage is cut into windows
-    of the model's context size, and every token after the first is scored.
+    All passages must have the same length. By default a passage is cut
+    into non-overlapping windows of the model's context size, and every
+    token after the first is scored. A smaller `stride` slides the window
+    so a later token can see the text just before its old window. Each
+    token is still scored once.
     """
     ids = torch.as_tensor(passages)
     count, length = ids.shape
     size = model.context_size
+    if stride is None:
+        stride = size
     total = torch.zeros(count)
     with torch.no_grad():
-        for start in range(0, length - 1, size):
-            inputs = ids[:, start:min(start + size, length - 1)]
-            targets = ids[:, start + 1:start + 1 + inputs.shape[1]]
+        for start, input_end, first_new in scoring_windows(length, size, stride):
+            inputs = ids[:, start:input_end]
+            targets = ids[:, start + 1:input_end + 1]
             scores = model(inputs)
             losses = F.cross_entropy(scores.transpose(1, 2), targets, reduction="none")
-            total += losses.sum(dim=1)
+            total += losses[:, first_new - (start + 1):].sum(dim=1)
     return total / (length - 1)
 
 
@@ -197,12 +252,16 @@ def load_correction(folder=CHECKPOINT_DIR):
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
-def score_text(tokenizer, models, text):
-    """Return ({author: loss}, number of tokens) for one passage."""
+def score_text(tokenizer, models, text, stride=None):
+    """Return ({author: loss}, number of tokens) for one passage.
+
+    The default stride keeps the current non-overlapping windows.
+    """
     ids = tokenizer.encode(normalize(text))
     if len(ids) < MIN_TOKENS:
         raise ValueError(f"The passage has {len(ids)} tokens. Please give at least {MIN_TOKENS}.")
-    return {author: passage_losses(model, [ids])[0].item() for author, model in models.items()}, len(ids)
+    return {author: passage_losses(model, [ids], stride=stride)[0].item()
+            for author, model in models.items()}, len(ids)
 
 
 # ---------- commands ----------
@@ -280,18 +339,23 @@ def run_training(steps=TRAINING_STEPS, folder=CHECKPOINT_DIR):
     print(f"Total time: {time.time() - started:.0f} s")
 
 
-def run_prediction(text, folder=CHECKPOINT_DIR):
+def run_prediction(text, folder=CHECKPOINT_DIR, overlap=False):
     try:
         tokenizer, models = load_detector(folder)
     except FileNotFoundError as error:
         command = "author_diversity.py" if Path(folder) == DIVERSE_DIR else "author_detector.py train"
         sys.exit(f"{error}. Run this first: python src/{command}")
+    stride = overlap_stride(next(iter(models.values())).context_size) if overlap else None
     try:
-        losses, num_tokens = score_text(tokenizer, models, text)
+        losses, num_tokens = score_text(tokenizer, models, text, stride=stride)
     except ValueError as error:
         sys.exit(str(error))
 
     print(f"Passage length: {num_tokens} tokens")
+    if overlap:
+        print(f"Scoring: overlapping windows, step {stride}")
+    else:
+        print("Scoring: current non-overlapping windows")
     correction = load_correction(folder)
     if correction:
         corrected = {author: loss + correction[author] for author, loss in losses.items()}
@@ -324,13 +388,15 @@ def main(argv=None):
     source.add_argument("--file", type=Path, help="a text file containing the passage")
     guess.add_argument("--diverse", action="store_true",
                        help="use the models trained on more books in step 11")
+    guess.add_argument("--overlap", action="store_true",
+                       help="score with overlapping windows; the default keeps the current windows")
 
     args = parser.parse_args(argv)
     if args.command == "train":
         run_training(args.steps)
     else:
         text = args.file.read_text(encoding="utf-8") if args.file else args.passage
-        run_prediction(text, DIVERSE_DIR if args.diverse else CHECKPOINT_DIR)
+        run_prediction(text, DIVERSE_DIR if args.diverse else CHECKPOINT_DIR, overlap=args.overlap)
 
 
 if __name__ == "__main__":

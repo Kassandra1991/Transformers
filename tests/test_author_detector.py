@@ -99,6 +99,70 @@ class DetectorTests(unittest.TestCase):
                 parts.append(torch.nn.functional.cross_entropy(scores, window[1:], reduction="sum"))
         expected = (sum(parts) / 20).item()
         self.assertAlmostEqual(detector.passage_losses(model, ids[None])[0].item(), expected, places=4)
+        self.assertAlmostEqual(
+            detector.passage_losses(model, ids[None], stride=8)[0].item(), expected, places=4)
+
+    def test_default_scoring_keeps_the_current_windows(self):
+        ids = self.ids["doyle"][:40]
+        model = self.models["doyle"]
+        self.assertEqual(detector.passage_losses(model, ids[None]).tolist(),
+                         detector.passage_losses(model, ids[None], stride=model.context_size).tolist())
+
+    def test_overlapping_windows_see_the_text_before_the_old_window(self):
+        model = self.models["austen"]
+        size = model.context_size
+        stride = detector.overlap_stride(size)
+        length = 21
+        target = size + 1
+        current = detector.context_for_target(length, size, size, target)
+        overlap = detector.context_for_target(length, size, stride, target)
+        self.assertEqual(current, (size, target))
+        self.assertEqual(overlap[0], size - stride)
+        self.assertLess(overlap[0], current[0])
+        self.assertEqual(overlap[1], target)
+
+        ids = self.ids["austen"][:length].clone()
+        changed = ids.clone()
+        changed[size - 1] = (int(changed[size - 1]) + 1) % len(self.tokenizer.token_to_id)
+        current_before = detector.passage_losses(model, ids[None])
+        current_after = detector.passage_losses(model, changed[None])
+        # Changing a token just before the second window does not change the
+        # current score of that later window's first prediction, but it can
+        # change the overlapping score, because that window now sees it.
+        with torch.no_grad():
+            def target_loss(window_ids, position, window_start):
+                inputs = window_ids[window_start:position][None]
+                scores = model(inputs)[0, -1]
+                return torch.nn.functional.cross_entropy(
+                    scores[None], window_ids[position][None]).item()
+
+            current_target_before = target_loss(ids, target, size)
+            current_target_after = target_loss(changed, target, size)
+            overlap_target_before = target_loss(ids, target, overlap[0])
+            overlap_target_after = target_loss(changed, target, overlap[0])
+        self.assertAlmostEqual(current_target_before, current_target_after, places=5)
+        self.assertNotAlmostEqual(overlap_target_before, overlap_target_after, places=4)
+        self.assertNotEqual(current_before.item(), current_after.item())
+
+    def test_overlapping_loss_scores_each_token_once(self):
+        ids = self.ids["austen"][:21]
+        model = self.models["austen"]
+        stride = detector.overlap_stride(model.context_size)
+        windows = list(detector.scoring_windows(21, model.context_size, stride))
+        scored = []
+        for start, input_end, first_new in windows:
+            scored.extend(range(first_new, input_end + 1))
+        self.assertEqual(scored, list(range(1, 21)))
+        with torch.no_grad():
+            parts = []
+            for start, input_end, first_new in windows:
+                scores = model(ids[None, start:input_end])[0]
+                targets = ids[start + 1:input_end + 1]
+                losses = torch.nn.functional.cross_entropy(scores, targets, reduction="none")
+                parts.append(losses[first_new - (start + 1):].sum())
+        expected = (sum(parts) / 20).item()
+        self.assertAlmostEqual(
+            detector.passage_losses(model, ids[None], stride=stride)[0].item(), expected, places=4)
 
     def test_lowest_loss_wins(self):
         self.assertEqual(detector.predict({"a": 3.0, "b": 2.0, "c": 2.5}), "b")
@@ -133,6 +197,13 @@ class DetectorTests(unittest.TestCase):
             with contextlib.redirect_stdout(output):
                 detector.run_prediction(text, folder)
             self.assertIn("Predicted author: Jane Austen", output.getvalue())
+            self.assertIn("Scoring: current non-overlapping windows", output.getvalue())
+
+            overlap_out = io.StringIO()
+            with contextlib.redirect_stdout(overlap_out):
+                detector.run_prediction(text, folder, overlap=True)
+            self.assertIn("Scoring: overlapping windows, step 4", overlap_out.getvalue())
+            self.assertIn("Predicted author: Jane Austen", overlap_out.getvalue())
 
     def test_short_passage_and_missing_checkpoint(self):
         with self.assertRaises(ValueError):

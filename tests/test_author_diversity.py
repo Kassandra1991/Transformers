@@ -172,9 +172,11 @@ class DiversityTests(unittest.TestCase):
     def test_predict_flag_chooses_the_folder(self):
         with mock.patch.object(detector, "run_prediction") as run:
             detector.main(["predict", "text"])
-            run.assert_called_with("text", detector.CHECKPOINT_DIR)
+            run.assert_called_with("text", detector.CHECKPOINT_DIR, overlap=False)
             detector.main(["predict", "--diverse", "text"])
-            run.assert_called_with("text", detector.DIVERSE_DIR)
+            run.assert_called_with("text", detector.DIVERSE_DIR, overlap=False)
+            detector.main(["predict", "--overlap", "text"])
+            run.assert_called_with("text", detector.CHECKPOINT_DIR, overlap=True)
         self.assertNotEqual(detector.CHECKPOINT_DIR, detector.DIVERSE_DIR)
 
 
